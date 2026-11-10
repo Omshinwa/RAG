@@ -1,5 +1,6 @@
 .local/
 .claude/
+.vscode/
 datasets_public/
 data/
 moulinette/
