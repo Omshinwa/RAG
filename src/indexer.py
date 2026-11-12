@@ -1,4 +1,4 @@
-"""Corpus indexing: choose which files get chunked and indexed.
+"""Discriminate which files in the corpus should be chunked and indexed.
 indexes .py .md
 ignore tests/ benchmarks/ tools/ docker/ requirements/
 """
