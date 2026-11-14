@@ -1,0 +1,877 @@
+<!doctype html>
+<!--
+  Chunk viewer: shows how src/chunker.py cut each corpus file.
+
+  Serve the project root, then open the page:
+      python3 -m http.server -b 127.0.0.1 8000
+      open http://localhost:8000/tools/chunk_viewer.html
+
+  ?chunks=<url> loads another jsonl (default ../data/processed/chunks.jsonl).
+  #check runs the consistency check over every file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chunk Viewer</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" media="(prefers-color-scheme: dark)">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/cmake.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<style>
+:root {
+  --bg: #ffffff; --panel: #f6f8fa; --hover: #eaeef2; --border: #d0d7de;
+  --fg: #1f2328; --muted: #656d76; --gutter-fg: #8c959f; --accent: #0969da;
+  --bad: #cf222e; --ok: #1a7f37; --code-bg: #f6f8fa;
+  --band-a: 0.09; --hot-a: 0.22; --edge-a: 0.55; --mk-l: 42%;
+  --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --fs: 13px; --lh: 20px; --pad: 10px;  /* --lh and --pad are re-set from JS */
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --panel: #161b22; --hover: #1f2630; --border: #30363d;
+    --fg: #e6edf3; --muted: #8d96a0; --gutter-fg: #6e7681; --accent: #4493f8;
+    --bad: #f85149; --ok: #3fb950; --code-bg: #161b22;
+    --band-a: 0.11; --hot-a: 0.26; --edge-a: 0.6; --mk-l: 66%;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--sans); overflow: hidden; }
+a { color: var(--accent); }
+.muted { color: var(--muted); }
+code { font-family: var(--mono); }
+
+/* six hues, cycled by chunk index so neighbours always differ */
+.c0 { --h: 212; } .c1 { --h: 28; } .c2 { --h: 140; }
+.c3 { --h: 275; } .c4 { --h: 178; } .c5 { --h: 335; }
+
+#app { display: flex; height: 100vh; }
+
+/* ---------- sidebar ---------- */
+#side {
+  width: 310px; min-width: 200px; max-width: 60vw; flex: none;
+  display: flex; flex-direction: column;
+  border-right: 1px solid var(--border); background: var(--panel);
+  resize: horizontal; overflow: hidden;
+}
+.side-head { padding: 12px 12px 8px; border-bottom: 1px solid var(--border); }
+.side-head .title { font-weight: 600; color: var(--fg); text-decoration: none; }
+#filter {
+  width: 100%; margin: 8px 0 6px; padding: 5px 8px; font: inherit; font-size: 13px;
+  color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+}
+#filter:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+#summary { font-size: 12px; }
+#tree { flex: 1; overflow: auto; padding: 6px 6px 16px; font-size: 13px; }
+#tree summary, #tree .file {
+  display: flex; align-items: center; gap: 6px; padding: 1px 6px; border-radius: 4px;
+  cursor: pointer; white-space: nowrap; user-select: none;
+}
+#tree summary { list-style: none; }
+#tree summary::-webkit-details-marker { display: none; }
+#tree summary::before {
+  content: "▸"; width: 10px; flex: none; color: var(--muted); font-size: 10px; transition: transform .1s;
+}
+#tree details[open] > summary::before { transform: rotate(90deg); }
+#tree summary:hover, #tree .file:hover { background: var(--hover); }
+#tree .kids { margin-left: 10px; padding-left: 6px; border-left: 1px solid var(--border); }
+#tree .file { color: var(--fg); text-decoration: none; padding-left: 8px; }
+#tree .file::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--gutter-fg); }
+#tree .file.py::before { background: #3572a5; }
+#tree .file.md::before { background: #2da44e; }
+#tree .file.active { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+#tree .file.has-issue .name { color: var(--bad); }
+#tree .name { overflow: hidden; text-overflow: ellipsis; }
+#tree .n { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.side-foot { padding: 10px 12px; border-top: 1px solid var(--border); font-size: 12px; }
+.side-foot button { width: 100%; margin-bottom: 8px; }
+kbd { font: 11px var(--mono); padding: 0 4px; border: 1px solid var(--border); border-radius: 3px; background: var(--bg); }
+button {
+  font: inherit; font-size: 12.5px; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+}
+button:hover { background: var(--hover); }
+
+/* ---------- main ---------- */
+#main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+#bar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  min-height: 42px; padding: 6px 14px; border-bottom: 1px solid var(--border);
+}
+#bar:empty { display: none; }
+.crumb { font: 13px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.crumb .sep { color: var(--muted); margin: 0 2px; }
+.stats { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.chip {
+  font-size: 12px; padding: 1px 8px; border-radius: 10px; white-space: nowrap;
+  background: var(--panel); border: 1px solid var(--border); font-variant-numeric: tabular-nums;
+}
+.chip.bad { color: var(--bad); border-color: var(--bad); }
+.chip.ok { color: var(--ok); }
+.seg { display: flex; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 6px 0 0 6px; }
+.seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.seg button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+#view { flex: 1; overflow: auto; }
+.msg { padding: 32px; max-width: 760px; }
+.msg pre { background: var(--code-bg); padding: 10px 14px; border-radius: 6px; }
+.err { color: var(--bad); }
+
+/* ---------- editor (source mode) ---------- */
+.editor { display: flex; min-width: max-content; min-height: 100%; }
+.gutter, .code { margin: 0; font: var(--fs)/var(--lh) var(--mono); tab-size: 4; white-space: pre; }
+.gutter {
+  position: sticky; left: 0; z-index: 2; flex: none;
+  padding: var(--pad) 12px var(--pad) 8px; color: var(--gutter-fg);
+  background: var(--bg); border-right: 1px solid var(--border); user-select: none;
+}
+.mk { color: hsl(var(--h) 70% var(--mk-l)); font-weight: 600; cursor: pointer; }
+.mk.hot, .mk.pin { text-decoration: underline; }
+.code-col { position: relative; flex: 1 0 auto; }
+.code.hljs { position: relative; z-index: 1; background: transparent; padding: var(--pad) 48px var(--pad) 14px; }
+.code .cr { display: none; }
+.lang-md .hljs-section { font-weight: 700; }
+.bands { position: absolute; left: 0; right: 0; top: var(--pad); }
+.band {
+  position: absolute; left: 0; right: 0;
+  background: hsl(var(--h) 85% 55% / var(--band-a));
+  border-top: 1px solid hsl(var(--h) 70% 50% / var(--edge-a));
+}
+.band.hot { background: hsl(var(--h) 85% 55% / var(--hot-a)); }
+.band.pin { background: hsl(var(--h) 85% 55% / var(--hot-a)); box-shadow: inset 3px 0 0 hsl(var(--h) 75% 50%); }
+.band.bad { outline: 1px dashed var(--bad); outline-offset: -1px; }
+.ck.hot, .ck.pin { background: hsl(var(--h) 85% 55% / var(--hot-a)); }
+/* chunk that starts on the line where the previous one ends: mark the exact cut */
+.ck.cut { box-shadow: inset 2px 0 0 hsl(var(--h) 75% 48%); }
+.uncov { background: color-mix(in srgb, var(--bad) 30%, transparent); text-decoration: underline wavy var(--bad); }
+
+/* ---------- preview mode (.md) ---------- */
+.preview { max-width: 940px; padding: 18px 28px 80px; }
+.pv {
+  position: relative; margin: 0 0 6px; padding: 8px 18px 4px; border-radius: 4px;
+  background: hsl(var(--h) 85% 55% / var(--band-a));
+  border-left: 3px solid hsl(var(--h) 70% 50% / var(--edge-a));
+}
+.pv.hot, .pv.pin { background: hsl(var(--h) 85% 55% / var(--hot-a)); }
+.pv.pin { border-left-color: hsl(var(--h) 75% 50%); }
+.pv.bad { outline: 1px dashed var(--bad); }
+.pv-label { font: 11px var(--mono); color: hsl(var(--h) 60% var(--mk-l)); margin-bottom: 2px; }
+.mdbody { font-size: 15px; line-height: 1.6; overflow-wrap: break-word; }
+.mdbody > :first-child { margin-top: 0; }
+.mdbody h1, .mdbody h2 { border-bottom: 1px solid var(--border); padding-bottom: .25em; }
+.mdbody h1 { font-size: 1.8em; } .mdbody h2 { font-size: 1.45em; } .mdbody h3 { font-size: 1.2em; }
+.mdbody code { font-size: 85%; background: var(--code-bg); padding: .15em .35em; border-radius: 4px; }
+.mdbody pre { background: var(--code-bg); padding: 12px 14px; border-radius: 6px; overflow: auto; }
+.mdbody pre code { font-size: 12.5px; background: none; padding: 0; }
+.mdbody table { border-collapse: collapse; display: block; overflow: auto; }
+.mdbody th, .mdbody td { border: 1px solid var(--border); padding: 4px 10px; }
+.mdbody blockquote { margin: 0; padding: 0 1em; color: var(--muted); border-left: 4px solid var(--border); }
+.mdbody img { max-width: 100%; }
+
+/* ---------- hover card ---------- */
+#card {
+  position: absolute; right: 18px; bottom: 18px; z-index: 5; max-width: min(480px, 70%);
+  padding: 9px 12px; border-radius: 8px; pointer-events: none;
+  background: var(--panel); border: 1px solid var(--border);
+  border-left: 4px solid hsl(var(--h) 70% 50%);
+  box-shadow: 0 6px 24px rgb(0 0 0 / .14); font-size: 12.5px;
+}
+#card[hidden] { display: none; }
+#card .ctx { font-family: var(--mono); margin: 2px 0 4px; overflow-wrap: anywhere; }
+#card .kv { display: flex; gap: 14px; color: var(--muted); font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+#card .tag { margin-left: 8px; font-size: 11px; color: var(--accent); }
+#card .issue { color: var(--bad); margin-top: 4px; }
+
+/* ---------- home / reports ---------- */
+.home { max-width: 1000px; padding: 26px 32px 60px; }
+.home h1 { font-size: 22px; margin: 0 0 4px; }
+.home h2 { font-size: 15px; margin: 26px 0 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 18px; }
+.tile { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.tile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.tile span { color: var(--muted); font-size: 12px; }
+.hist { display: flex; align-items: flex-end; gap: 2px; height: 120px; border-bottom: 1px solid var(--border); }
+.hist div { flex: 1; min-height: 1px; background: color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 2px 2px 0 0; }
+.hist div:hover { background: var(--accent); }
+.hist-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 0 28px; }
+.row {
+  display: flex; gap: 10px; align-items: baseline; padding: 3px 6px; border-radius: 4px;
+  color: var(--fg); text-decoration: none; font-size: 12.5px; white-space: nowrap; overflow: hidden;
+}
+.row:hover { background: var(--hover); }
+.row .len { width: 44px; flex: none; text-align: right; font-family: var(--mono); color: var(--muted); }
+.row .path { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.row .muted { overflow: hidden; text-overflow: ellipsis; }
+.progress { height: 6px; background: var(--panel); border-radius: 3px; overflow: hidden; margin-top: 14px; }
+.progress div { height: 100%; width: 0; background: var(--accent); }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="side-head">
+      <a class="title" href="#">Chunk viewer</a>
+      <input id="filter" type="search" placeholder="Filter files  ( / )" autocomplete="off" spellcheck="false">
+      <div id="summary" class="muted">loading…</div>
+    </div>
+    <nav id="tree"></nav>
+    <div class="side-foot">
+      <button id="checkAll" type="button">Check all files</button>
+      <div class="muted">
+        <kbd>j</kbd>/<kbd>k</kbd> next/prev chunk · click pins ·
+        <kbd>Esc</kbd> unpin · <kbd>p</kbd> md preview
+      </div>
+    </div>
+  </aside>
+  <main id="main">
+    <header id="bar"></header>
+    <div id="view"></div>
+    <div id="card" hidden></div>
+  </main>
+</div>
+
+<script>
+'use strict';
+
+const ROOT = '../';  // this page lives in tools/; chunk paths are relative to the project root
+const CHUNKS_URL = new URLSearchParams(location.search).get('chunks')
+  || ROOT + 'data/processed/chunks.jsonl';
+const NCOLORS = 6;
+const LH = 20, PAD = 10;  // editor line height and top padding, px
+document.documentElement.style.setProperty('--lh', LH + 'px');
+document.documentElement.style.setProperty('--pad', PAD + 'px');
+
+// Python's str.isspace() set. JS \s differs: it adds U+FEFF, lacks \x1c-\x1f and \x85.
+const PY_SPACE = '\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+const IS_NONSPACE = new RegExp(`[^${PY_SPACE}]`);
+const ALL_SPACE = new RegExp(`[${PY_SPACE}]+`, 'g');
+
+const $ = sel => document.querySelector(sel);
+const esc = s => String(s).replace(/[&<>"']/g, ch =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+function h(tag, cls, html) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html != null) e.innerHTML = html;
+  return e;
+}
+const kindOf = p => p.endsWith('.py') ? 'py' : p.endsWith('.md') ? 'md' : 'txt';
+const hashFor = (p, i = -1) => '#f=' + encodeURIComponent(p) + (i >= 0 ? '&c=' + i : '');
+
+function langFor(path) {
+  const k = kindOf(path);
+  if (k === 'py') return 'python';
+  if (k === 'md') return 'markdown';
+  return /(^|\/)CMakeLists\.txt$/.test(path) ? 'cmake' : 'plaintext';
+}
+
+const byFile = new Map();   // path -> [{i, s, e, text, context}], sorted by start
+const fileEls = new Map();  // path -> sidebar <a>
+let prefix = '', totalChunks = 0, treeRoot = null;
+
+// The file on screen. s/e are Python (code point) offsets, a/b the JS (UTF-16) ones.
+const cur = {
+  path: null, content: '', chunks: [], uncovered: [], stats: null, drift: false,
+  els: [], anchors: [], lineOwner: null, hot: -1, pin: -1, token: 0, mode: 'source',
+};
+try { cur.mode = localStorage.getItem('chunkviewer.mode') || 'source'; } catch {}
+
+// ------------------------------------------------------------------ loading
+
+async function loadChunks() {
+  const res = await fetch(CHUNKS_URL, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${CHUNKS_URL}`);
+  const text = await res.text();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const c = JSON.parse(line);
+    let list = byFile.get(c.file_path);
+    if (!list) byFile.set(c.file_path, list = []);
+    list.push({
+      s: c.first_character_index, e: c.last_character_index,
+      text: c.text, context: c.context || '',
+    });
+    totalChunks++;
+  }
+  for (const list of byFile.values()) {
+    list.sort((x, y) => x.s - y.s || x.e - y.e);
+    list.forEach((c, i) => { c.i = i; });
+  }
+}
+
+async function loadRaw(path) {
+  const url = ROOT + path.split('/').map(encodeURIComponent).join('/');
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+  // Python's open(encoding="utf-8") keeps a BOM; TextDecoder drops it unless told not to.
+  // fetch never rewrites \r\n, matching open(newline="").
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await res.arrayBuffer());
+}
+
+// Python offsets count code points, JS strings count UTF-16 units (emoji = 2).
+function offsetMap(t) {
+  if (!/[\uD800-\uDBFF]/.test(t)) return x => x;
+  const m = [];
+  let u = 0;
+  for (const ch of t) { m.push(u); u += ch.length; }
+  m.push(u);
+  const last = m.length - 1;
+  return x => x <= 0 ? x : x <= last ? m[x] : u + (x - last);
+}
+
+// Map chunks onto the file and check them against it.
+function analyze(path, content) {
+  const toU = offsetMap(content);
+  const lineStarts = [0];
+  for (let k = content.indexOf('\n'); k >= 0; k = content.indexOf('\n', k + 1)) lineStarts.push(k + 1);
+  const lineOf = x => {
+    let lo = 0, hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= x) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  const chunks = byFile.get(path).map(c => {
+    const a = toU(c.s), b = toU(c.e);
+    return { ...c, a, b, la: lineOf(a), lb: lineOf(Math.max(a, b - 1)), issues: [] };
+  });
+  const uncovered = [];
+  const gap = (a, b) => {  // flag non-whitespace text that no chunk covers
+    let i = a, j = b;
+    while (i < j && !IS_NONSPACE.test(content[i])) i++;
+    while (j > i && !IS_NONSPACE.test(content[j - 1])) j--;
+    if (i < j) uncovered.push({ a: i, b: j });
+  };
+  let end = 0;
+  for (const c of chunks) {
+    if (c.a < 0 || c.b > content.length || c.a >= c.b) c.issues.push('offsets out of range or empty');
+    else if (content.slice(c.a, c.b) !== c.text) c.issues.push('text differs from file[start:end]');
+    if (c.a < end) c.issues.push('overlaps the previous chunk');
+    gap(end, c.a);
+    end = Math.max(end, c.b);
+  }
+  gap(end, content.length);
+
+  const lens = chunks.map(c => c.e - c.s).sort((x, y) => x - y);
+  const stats = {
+    lines: lineStarts.length,
+    min: lens[0] ?? 0, med: lens[lens.length >> 1] ?? 0, max: lens.at(-1) ?? 0,
+  };
+  return { chunks, uncovered, stats };
+}
+
+// ------------------------------------------------------------------ sidebar
+
+function commonDir(paths) {
+  let parts = paths[0].split('/').slice(0, -1);
+  for (const p of paths) {
+    const q = p.split('/');
+    let k = 0;
+    while (k < parts.length && k < q.length - 1 && parts[k] === q[k]) k++;
+    parts = parts.slice(0, k);
+  }
+  return parts.length ? parts.join('/') + '/' : '';
+}
+
+function buildTree() {
+  const mk = name => ({ name, dirs: new Map(), files: [], count: 0, el: null });
+  const root = mk(prefix);
+  for (const [path, list] of byFile) {
+    const parts = path.slice(prefix.length).split('/');
+    let node = root;
+    node.count += list.length;
+    for (const part of parts.slice(0, -1)) {
+      if (!node.dirs.has(part)) node.dirs.set(part, mk(part));
+      node = node.dirs.get(part);
+      node.count += list.length;
+    }
+    node.files.push({ name: parts.at(-1), path, count: list.length, el: null });
+  }
+  return root;
+}
+
+function renderTree(node) {
+  const frag = document.createDocumentFragment();
+  for (const d of [...node.dirs.values()].sort((x, y) => x.name.localeCompare(y.name))) {
+    const det = h('details', 'dir');
+    det.append(h('summary', null, `<span class="name">${esc(d.name)}</span><span class="n">${d.count}</span>`));
+    const kids = h('div', 'kids');
+    kids.append(renderTree(d));
+    det.append(kids);
+    d.el = det;
+    frag.append(det);
+  }
+  for (const f of node.files.sort((x, y) => x.name.localeCompare(y.name))) {
+    const a = h('a', 'file ' + kindOf(f.path),
+      `<span class="name">${esc(f.name)}</span><span class="n">${f.count}</span>`);
+    a.href = hashFor(f.path);
+    a.title = f.path;
+    f.el = a;
+    fileEls.set(f.path, a);
+    frag.append(a);
+  }
+  return frag;
+}
+
+function applyFilter(q) {
+  q = q.trim().toLowerCase();
+  const walk = node => {
+    let any = false;
+    for (const d of node.dirs.values()) {
+      const v = walk(d);
+      d.el.hidden = !v;
+      if (q) d.el.open = v;
+      any ||= v;
+    }
+    for (const f of node.files) {
+      const v = !q || f.path.slice(prefix.length).toLowerCase().includes(q);
+      f.el.hidden = !v;
+      any ||= v;
+    }
+    return any;
+  };
+  walk(treeRoot);
+}
+
+function markActive(path) {
+  for (const a of document.querySelectorAll('#tree .file.active')) a.classList.remove('active');
+  const a = path && fileEls.get(path);
+  if (!a) return;
+  a.classList.add('active');
+  for (let d = a.parentElement.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  a.scrollIntoView({ block: 'nearest' });
+}
+
+// ------------------------------------------------------------------ file view
+
+function setView(html) {
+  Object.assign(cur, { els: [], anchors: [], lineOwner: null, hot: -1, pin: -1 });
+  $('#card').hidden = true;
+  $('#view').innerHTML = html;
+  $('#view').scrollTop = 0;
+}
+
+async function openFile(path, pin = -1) {
+  const token = ++cur.token;
+  markActive(path);
+  if (!byFile.has(path)) {
+    cur.path = null;
+    $('#bar').innerHTML = '';
+    setView(`<div class="msg">No chunks for <code>${esc(path)}</code>.</div>`);
+    return;
+  }
+  let content;
+  try {
+    content = await loadRaw(path);
+  } catch (e) {
+    if (token !== cur.token) return;
+    cur.path = null;
+    $('#bar').innerHTML = '';
+    setView(`<div class="msg err">Could not read the file: ${esc(e.message)}</div>`);
+    return;
+  }
+  if (token !== cur.token) return;
+  Object.assign(cur, { path, content, pin: -1 }, analyze(path, content));
+  render();
+  pinChunk(pin, true);
+}
+
+function render() {
+  const pin = cur.pin;
+  setView('');
+  if (kindOf(cur.path) === 'md' && cur.mode === 'preview' && window.marked) renderPreview();
+  else renderSource();
+  renderBar();
+  if (pin >= 0) pinChunk(pin, true);
+}
+
+function renderBar() {
+  const { path, chunks, uncovered, stats } = cur;
+  const crumbs = path.slice(prefix.length).split('/').map(esc).join('<span class="sep">/</span>');
+  const bad = chunks.filter(c => c.issues.length).length;
+  const flags = [
+    bad && `${bad} bad chunk${bad > 1 ? 's' : ''}`,
+    uncovered.length && `${uncovered.length} uncovered span${uncovered.length > 1 ? 's' : ''}`,
+    cur.drift && 'render offset drift',
+  ].filter(Boolean);
+  const md = kindOf(path) === 'md' && window.marked;
+  $('#bar').innerHTML = `
+    <div class="crumb" title="${esc(path)}">${crumbs}</div>
+    <div class="stats">
+      <span class="chip">${chunks.length} chunks</span>
+      <span class="chip" title="chunk length in characters: min / median / max">len ${stats.min} / ${stats.med} / ${stats.max}</span>
+      <span class="chip">${stats.lines} lines</span>
+      ${flags.length
+        ? `<span class="chip bad">⚠ ${flags.join(' · ')}</span>`
+        : `<span class="chip ok" title="every chunk equals file[start:end], all non-blank text is covered">✓ consistent</span>`}
+    </div>
+    ${md ? `<div class="seg">
+      <button type="button" data-mode="source" aria-pressed="${cur.mode !== 'preview'}">Source</button>
+      <button type="button" data-mode="preview" aria-pressed="${cur.mode === 'preview'}">Preview</button>
+    </div>` : ''}`;
+  for (const b of $('#bar').querySelectorAll('[data-mode]')) b.onclick = () => setMode(b.dataset.mode);
+}
+
+function setMode(mode) {
+  if (mode === cur.mode) return;
+  cur.mode = mode;
+  try { localStorage.setItem('chunkviewer.mode', mode); } catch {}
+  if (cur.path) render();
+}
+
+function highlight(content, lang) {
+  const html = window.hljs && hljs.getLanguage(lang)
+    ? hljs.highlight(content, { language: lang, ignoreIllegals: true }).value
+    : esc(content);
+  // innerHTML would turn \r\n into \n and shift every offset after it. A character
+  // reference survives as a real \r; the span hides it so it doesn't render.
+  return html.replace(/\r/g, '<span class="cr">&#13;</span>');
+}
+
+// Wrap [a, b) ranges of root's text (sorted, disjoint) in make(range) elements,
+// splitting the highlighter's text nodes at each boundary.
+function paint(root, ranges, make) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  let pos = 0, r = 0;
+  for (const node of nodes) {
+    const t = node.data, start = pos, end = pos + t.length;
+    pos = end;
+    while (r < ranges.length && ranges[r].b <= start) r++;
+    if (r >= ranges.length || ranges[r].a >= end) continue;
+    const frag = document.createDocumentFragment();
+    let p = start;
+    while (p < end) {
+      const R = ranges[r];
+      if (!R || R.a >= end) { frag.append(t.slice(p - start)); break; }
+      if (p < R.a) { frag.append(t.slice(p - start, R.a - start)); p = R.a; }
+      const q = Math.min(R.b, end);
+      const el = make(R);
+      el.textContent = t.slice(p - start, q - start);
+      frag.append(el);
+      p = q;
+      if (q === R.b) r++;
+    }
+    node.replaceWith(frag);
+  }
+}
+
+function renderSource() {
+  const { content, chunks, uncovered } = cur;
+  const editor = h('div', 'editor');
+  const gutter = h('pre', 'gutter');
+  const col = h('div', 'code-col');
+  const bands = h('div', 'bands');
+  const pre = h('pre', 'code hljs lang-' + kindOf(cur.path));
+  const code = h('code');
+  pre.append(code);
+  col.append(bands, pre);
+  editor.append(gutter, col);
+  $('#view').append(editor);
+
+  // 1. syntax colors, 2. one span per text node piece inside each chunk
+  code.innerHTML = highlight(content, langFor(cur.path));
+  const els = chunks.map(() => []);
+  const ranges = [];
+  let end = 0;
+  for (const c of chunks) {
+    const a = Math.max(c.a, end), b = Math.min(c.b, content.length);
+    if (b > a) ranges.push({ a, b, i: c.i });
+    end = Math.max(end, b);
+  }
+  for (const u of uncovered) ranges.push({ ...u, i: -1 });
+  ranges.sort((x, y) => x.a - y.a);
+  paint(code, ranges, R => {
+    if (R.i < 0) {
+      const s = h('span', 'uncov');
+      s.title = 'not in any chunk';
+      return s;
+    }
+    const s = h('span', `ck c${R.i % NCOLORS}`);
+    s.dataset.i = R.i;
+    els[R.i].push(s);
+    return s;
+  });
+  cur.drift = code.textContent.length !== content.length;
+
+  // 3. full-width bands behind each chunk's lines, gutter markers where chunks start
+  const nLines = cur.stats.lines;
+  const lineOwner = new Int32Array(nLines).fill(-1);
+  const startsAt = new Map();
+  let prevLast = -1;
+  for (const c of chunks) {
+    const band = h('div', `band c${c.i % NCOLORS}` + (c.issues.length ? ' bad' : ''));
+    band.style.top = c.la * LH + 'px';
+    band.style.height = (c.lb - c.la + 1) * LH + 'px';
+    bands.append(band);
+    if (c.la === prevLast && els[c.i][0]) els[c.i][0].classList.add('cut');
+    prevLast = c.lb;
+    els[c.i].push(band);
+    cur.anchors[c.i] = band;
+    lineOwner.fill(c.i, c.la, c.lb + 1);
+    if (!startsAt.has(c.la)) startsAt.set(c.la, []);
+    startsAt.get(c.la).push(c.i);
+  }
+  const w = String(nLines).length;
+  const lines = new Array(nLines);
+  for (let l = 0; l < nLines; l++) {
+    const ks = startsAt.get(l);
+    const num = String(l + 1).padStart(w);
+    if (!ks) { lines[l] = '      ' + num; continue; }
+    const label = ('#' + ks[0] + (ks.length > 1 ? '+' : '')).padEnd(6);
+    lines[l] = `<span class="mk c${ks[0] % NCOLORS}" data-i="${ks[0]}">${label}</span>${num}`;
+  }
+  gutter.innerHTML = lines.join('\n');
+  for (const m of gutter.querySelectorAll('.mk')) els[+m.dataset.i].push(m);
+  cur.els = els;
+  cur.lineOwner = lineOwner;
+
+  const chunkAt = e => {
+    const t = e.target.closest('[data-i]');
+    if (t) return +t.dataset.i;
+    const l = Math.floor((e.clientY - col.getBoundingClientRect().top - PAD) / LH);
+    return l >= 0 && l < lineOwner.length ? lineOwner[l] : -1;
+  };
+  editor.addEventListener('mousemove', e => setHot(chunkAt(e)));
+  editor.addEventListener('mouseleave', () => setHot(-1));
+  editor.addEventListener('click', e => {
+    if (String(getSelection())) return;  // let text selection work
+    const i = chunkAt(e);
+    pinChunk(i === cur.pin ? -1 : i);
+  });
+}
+
+function renderPreview() {
+  const wrap = h('div', 'preview');
+  cur.drift = false;
+  const dir = cur.path.slice(0, cur.path.lastIndexOf('/') + 1);
+  for (const c of cur.chunks) {
+    const sec = h('section', `pv c${c.i % NCOLORS}` + (c.issues.length ? ' bad' : ''));
+    sec.dataset.i = c.i;
+    sec.innerHTML = `<div class="pv-label">#${c.i}${c.context ? ' · ' + esc(c.context) : ''} · ${c.e - c.s} chars</div>
+      <div class="mdbody">${marked.parse(c.text)}</div>`;
+    for (const img of sec.querySelectorAll('img[src]')) {
+      const src = img.getAttribute('src');
+      if (!/^([a-z][\w+.-]*:|\/|#)/i.test(src)) img.src = ROOT + dir + src;
+    }
+    for (const block of sec.querySelectorAll('pre code')) {
+      const m = /language-(\S+)/.exec(block.className);
+      if (window.hljs && (!m || hljs.getLanguage(m[1]))) hljs.highlightElement(block);
+    }
+    cur.els[c.i] = [sec];
+    cur.anchors[c.i] = sec;
+    wrap.append(sec);
+  }
+  $('#view').append(wrap);
+  wrap.addEventListener('mouseover', e => {
+    const s = e.target.closest('[data-i]');
+    setHot(s ? +s.dataset.i : -1);
+  });
+  wrap.addEventListener('mouseleave', () => setHot(-1));
+  wrap.addEventListener('click', e => {
+    const s = e.target.closest('[data-i]');
+    if (!s || e.target.closest('a') || String(getSelection())) return;
+    pinChunk(+s.dataset.i === cur.pin ? -1 : +s.dataset.i);
+  });
+}
+
+function setHot(i) {
+  if (i === cur.hot) return;
+  for (const el of cur.els[cur.hot] || []) el.classList.remove('hot');
+  cur.hot = i;
+  for (const el of cur.els[i] || []) el.classList.add('hot');
+  updateCard();
+}
+
+function pinChunk(i, scroll = false) {
+  for (const el of cur.els[cur.pin] || []) el.classList.remove('pin');
+  cur.pin = i >= 0 && i < cur.chunks.length ? i : -1;
+  for (const el of cur.els[cur.pin] || []) el.classList.add('pin');
+  const anchor = cur.anchors[cur.pin];
+  if (scroll && anchor) {
+    const tall = anchor.offsetHeight > $('#view').clientHeight * 0.8;
+    anchor.scrollIntoView({ block: tall ? 'start' : 'center' });
+  }
+  if (cur.path) history.replaceState(null, '', hashFor(cur.path, cur.pin));
+  updateCard();
+}
+
+function updateCard() {
+  const card = $('#card');
+  const i = cur.hot >= 0 ? cur.hot : cur.pin;
+  const c = cur.chunks[i];
+  if (!cur.path || !c) { card.hidden = true; return; }
+  card.hidden = false;
+  card.className = `c${i % NCOLORS}`;
+  card.innerHTML = `
+    <div><b>#${i}</b><span class="muted"> / ${cur.chunks.length}</span>${i === cur.pin ? '<span class="tag">pinned</span>' : ''}</div>
+    <div class="ctx">${c.context ? esc(c.context) : '<span class="muted">no context</span>'}</div>
+    <div class="kv">
+      <span>${c.e - c.s} chars</span>
+      <span>lines ${c.la + 1}–${c.lb + 1}</span>
+      <span>[${c.s}, ${c.e})</span>
+    </div>
+    ${c.issues.map(x => `<div class="issue">⚠ ${esc(x)}</div>`).join('')}`;
+}
+
+// ------------------------------------------------------------------ home, check all
+
+function renderHome() {
+  cur.token++;
+  cur.path = null;
+  markActive(null);
+  $('#bar').innerHTML = '';
+  const all = [];
+  for (const [p, list] of byFile) for (const c of list) all.push({ p, i: c.i, len: c.e - c.s, ctx: c.context });
+  all.sort((x, y) => x.len - y.len);
+  const max = all.at(-1)?.len ?? 0;
+  const B = 50, counts = new Array(Math.floor(max / B) + 1).fill(0);
+  for (const x of all) counts[Math.floor(x.len / B)]++;
+  const peak = Math.max(...counts, 1);
+  const row = x => `<a class="row" href="${hashFor(x.p, x.i)}">
+      <span class="len">${x.len}</span>
+      <span class="path">${esc(x.p.slice(prefix.length))}</span>
+      <span class="muted">#${x.i}${x.ctx ? ' · ' + esc(x.ctx) : ''}</span></a>`;
+  setView(`<div class="home">
+    <h1>Chunk viewer</h1>
+    <div class="muted"><code>${esc(CHUNKS_URL)}</code> · pick a file on the left</div>
+    <div class="tiles">
+      <div class="tile"><b>${byFile.size}</b><span>files</span></div>
+      <div class="tile"><b>${totalChunks}</b><span>chunks</span></div>
+      <div class="tile"><b>${all[all.length >> 1]?.len ?? 0}</b><span>median length (chars)</span></div>
+      <div class="tile"><b>${max}</b><span>max length (chars)</span></div>
+    </div>
+    <h2>Chunk length distribution <span class="muted">(${B}-char buckets)</span></h2>
+    <div class="hist">${counts.map((n, k) =>
+      `<div style="height:${(100 * n / peak).toFixed(2)}%" title="${k * B}–${k * B + B - 1} chars: ${n} chunks"></div>`).join('')}</div>
+    <div class="hist-axis"><span>0</span><span>${counts.length * B}</span></div>
+    <div class="cols">
+      <section><h2>Smallest chunks</h2>${all.slice(0, 15).map(row).join('')}</section>
+      <section><h2>Largest chunks</h2>${all.slice(-15).reverse().map(row).join('')}</section>
+    </div>
+  </div>`);
+}
+
+async function checkAll() {
+  const token = ++cur.token;
+  cur.path = null;
+  markActive(null);
+  $('#bar').innerHTML = '<div class="crumb">Check all files</div>';
+  const paths = [...byFile.keys()], queue = paths.slice(), bad = [];
+  let done = 0;
+  setView(`<div class="home"><h1>Checking ${paths.length} files…</h1>
+    <div class="progress"><div id="prog"></div></div><p id="progText" class="muted"></p></div>`);
+  const worker = async () => {
+    while (queue.length && token === cur.token) {
+      const p = queue.shift();
+      try {
+        const { chunks, uncovered } = analyze(p, await loadRaw(p));
+        const badChunks = chunks.filter(c => c.issues.length);
+        if (badChunks.length || uncovered.length) {
+          bad.push({ p, badChunks: badChunks.length, uncovered: uncovered.length, first: badChunks[0]?.i ?? -1 });
+        }
+      } catch (e) {
+        bad.push({ p, error: e.message, first: -1 });
+      }
+      done++;
+      if (token === cur.token) {
+        $('#prog').style.width = (100 * done / paths.length) + '%';
+        $('#progText').textContent = `${done} / ${paths.length}`;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+  if (token !== cur.token) return;
+  for (const a of fileEls.values()) a.classList.remove('has-issue');
+  for (const b of bad) fileEls.get(b.p)?.classList.add('has-issue');
+  bad.sort((x, y) => x.p.localeCompare(y.p));
+  const what = b => b.error ? esc(b.error) : [
+    b.badChunks && `${b.badChunks} bad chunk${b.badChunks > 1 ? 's' : ''}`,
+    b.uncovered && `${b.uncovered} uncovered span${b.uncovered > 1 ? 's' : ''}`,
+  ].filter(Boolean).join(' · ');
+  setView(`<div class="home">
+    <h1>${bad.length ? `⚠ ${bad.length} file${bad.length > 1 ? 's' : ''} with issues` : '✓ All files consistent'}</h1>
+    <p class="muted">${paths.length} files, ${totalChunks} chunks. Checked: each chunk's text equals
+      file[start:end] (code point offsets), no non-blank text outside every chunk, no overlaps.</p>
+    <div id="checkResult" data-bad="${bad.length}">${bad.map(b => `<a class="row" href="${hashFor(b.p, b.first)}">
+      <span class="path">${esc(b.p.slice(prefix.length))}</span><span class="muted">${what(b)}</span></a>`).join('')}</div>
+  </div>`);
+}
+
+// ------------------------------------------------------------------ routing, keys
+
+function route() {
+  const hash = location.hash.slice(1);
+  if (hash === 'check') { checkAll(); return; }
+  const q = new URLSearchParams(hash);
+  const f = q.get('f'), c = q.has('c') ? Number(q.get('c')) : -1;
+  if (!f) renderHome();
+  else if (f === cur.path) pinChunk(c, true);
+  else openFile(f, c);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.matches('input, textarea')) {
+    if (e.key === 'Escape') e.target.blur();
+    return;
+  }
+  if (e.key === '/') { e.preventDefault(); $('#filter').focus(); return; }
+  if (!cur.path) return;
+  const n = cur.chunks.length;
+  if ((e.key === 'j' || e.key === 'k') && n) {
+    const step = e.key === 'j' ? 1 : -1;
+    const from = cur.pin >= 0 ? cur.pin : step > 0 ? -1 : n;
+    pinChunk(Math.min(n - 1, Math.max(0, from + step)), true);
+  } else if (e.key === 'Escape') {
+    pinChunk(-1);
+  } else if (e.key === 'p' && kindOf(cur.path) === 'md') {
+    setMode(cur.mode === 'preview' ? 'source' : 'preview');
+  }
+});
+
+(async () => {
+  if (location.protocol === 'file:') {
+    $('#summary').textContent = '';
+    setView(`<div class="msg"><h2>Serve the project first</h2>
+      <p>Browsers block a page opened from disk from reading other files. From the project root run:</p>
+      <pre>python3 -m http.server -b 127.0.0.1 8000</pre>
+      <p>then open <a href="http://localhost:8000/tools/chunk_viewer.html">localhost:8000/tools/chunk_viewer.html</a>.</p></div>`);
+    return;
+  }
+  setView(`<div class="msg muted">Loading <code>${esc(CHUNKS_URL)}</code>…</div>`);
+  try {
+    await loadChunks();
+  } catch (e) {
+    $('#summary').textContent = '';
+    setView(`<div class="msg"><p class="err">Could not load the chunks: ${esc(e.message)}</p>
+      <p>Build them with <code>uv run python -m src index</code>, and serve the project root, not <code>tools/</code>.</p></div>`);
+    return;
+  }
+  if (!byFile.size) {
+    setView(`<div class="msg">${esc(CHUNKS_URL)} has no chunks.</div>`);
+    return;
+  }
+  prefix = commonDir([...byFile.keys()]);
+  treeRoot = buildTree();
+  $('#tree').append(renderTree(treeRoot));
+  $('#summary').textContent = `${byFile.size} files · ${totalChunks} chunks · ${prefix || './'}`;
+  $('#filter').addEventListener('input', e => applyFilter(e.target.value));
+  $('#checkAll').addEventListener('click', () => {
+    if (location.hash === '#check') checkAll(); else location.hash = 'check';
+  });
+  window.addEventListener('hashchange', route);
+  route();
+})();
+</script>
+</body>
+</html>

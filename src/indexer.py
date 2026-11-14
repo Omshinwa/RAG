@@ -13,14 +13,15 @@ class FileKind(str, Enum):
     """Chunking strategy a file goes through."""
 
     PYTHON = "python"
-    TEXT = "text"
+    MARKDOWN = "markdown"
+    TEXT = "text"  # like MARKDOWN, without headings
 
 
 # Extension -> chunking strategy. Any other extension
 # .json, .cu, .png, .yaml, ... is never read.
 EXTENSION_KINDS: dict[str, FileKind] = {
     ".py": FileKind.PYTHON,
-    ".md": FileKind.TEXT,
+    ".md": FileKind.MARKDOWN,
     ".txt": FileKind.TEXT,  # the root CMakeLists.txt answers docs questions
 }
 
@@ -44,6 +45,14 @@ EXCLUDED_DIR_NAMES: frozenset[str] = frozenset({
     "node_modules",
 })
 
+
+# :::::::::  :::    ::: :::::::::  :::        ::::::::::: ::::::::
+# :+:    :+: :+:    :+: :+:    :+: :+:            :+:    :+:    :+:
+# +:+    +:+ +:+    +:+ +:+    +:+ +:+            +:+    +:+
+# +#++:++#+  +#+    +:+ +#++:++#+  +#+            +#+    +#+
+# +#+        +#+    +#+ +#+    +#+ +#+            +#+    +#+
+# #+#        #+#    #+# #+#    #+# #+#            #+#    #+#    #+#
+# ###         ########  #########  ########## ########### ########
 
 @dataclass(frozen=True)
 class SourceFile:

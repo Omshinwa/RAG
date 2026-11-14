@@ -1,5 +1,6 @@
 """CLI entry point: uv run python -m src <command> [options]."""
 
+from typing import NoReturn
 import os
 import sys
 import time
@@ -16,7 +17,8 @@ MAX_CONTEXT_LENGTH = 2000
 CHUNKS_FILENAME = "chunks.jsonl"
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
+    # NoReturn tells the type checker that _fail never returns
     """Print an error and exit without a traceback."""
     print(f"error: {message}", file=sys.stderr)
     sys.exit(1)
@@ -74,6 +76,10 @@ class Cli:
         print(f"{count} chunks from {len(sources)} files "
               f"in {elapsed:.1f}s -> {out_path}")
         print(f"Ingestion complete! Indices saved under {processed_dir}/")
+
+    def search(self, query, k):
+        # uv run python - m src search "how does paged attention work" - -k 5
+        return "cool"
 
 
 if __name__ == "__main__":

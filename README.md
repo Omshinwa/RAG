@@ -1,22 +1,24 @@
-# python vs markdown
-
-They need different strategy. Markdown boundaries are on titles and blank lines. In python # are comments and blank lines are only aesthetic, the real boundaries are `def/class`. use `ast.parse` for those.
-
-# Fire library
-
-Turns a Python class into a CLI: each method is a command, each parameter a `--flag`.
-
-```python
-class Cli:
-    def index(self, max_chunk_size: int = 2000): ...
-    def search(self, query: str, k: int = 10): ...
-
-fire.Fire(Cli)
-```
-
-```
+```sh
 uv run python -m src index --max_chunk_size 500
 uv run python -m src search "how does paged attention work" --k 5
 ```
 
-Fire passes whatever was typed: `--max_chunk_size abc` arrives as a `str`, a bare `--max_chunk_size` as `True`, so arguments must be type-checked by hand.
+## Chunk viewer
+
+`tools/chunk_viewer.html` shows how the chunker cut each file: the whole file in an editor view, each chunk on its own background color.
+
+Build the index first, then serve the project root (not `tools/`, the page reads `data/`):
+
+```sh
+uv run python -m src index
+python3 -m http.server -b 127.0.0.1 8000
+```
+
+Open http://localhost:8000/tools/chunk_viewer.html and pick a file in the tree.
+
+- Hover a chunk to see its context, length and offsets; click to pin it.
+- `j` / `k` next / previous chunk, `Esc` unpin, `/` filter files, `p` Markdown preview.
+- "Check all files" verifies every chunk against its file (text matches the offsets, no uncovered text, no overlaps).
+- After re-indexing, refresh the page.
+- Opening the file directly from disk does not work: the browser blocks it from reading `data/`.
+- Syntax highlighting and Markdown preview load from a CDN, so they need an internet connection.

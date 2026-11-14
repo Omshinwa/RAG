@@ -3,8 +3,9 @@
 PYTHON: small top-level statements are packed together; a statement too
     big for one chunk (class, def, if, try...) is split on its own, its
     body the same way. Then lines, then every max_size chars.
-TEXT: one chunk per Markdown heading section, split at blank lines when
-    too big, then at lines, then every max_size chars.
+MARKDOWN, TEXT: chunks as big as possible, cut at the strongest line in
+    reach: a heading ("#" beats "##"), then a paragraph, then any line.
+    TEXT (.txt) has no headings: "# " is a CMake comment there.
 
 Spans are [first_character_index, last_character_index) on the raw file:
 chunk.text == content[chunk.first_character_index:chunk.last_character_index]
@@ -55,10 +56,11 @@ class _Splitter:
     def __init__(self, text: str, max_size: int) -> None:
         self.text = text
         self.max_size = max_size
-        # line_starts[n] is where line n + 1 starts (line_starts[lineno]
-        # is just past ast line lineno), closed by a len(text) sentinel.
-        self.line_starts = [0, *(m.end() for m in re.finditer("\n", text)),
-                            len(text)]
+        # precompute the line -> char offset
+        self.line_to_offset = [0, *(m.end() for m in re.finditer("\n", text)),
+                               len(text)]
+        # 0 is the first line, len(text) is sentinel
+        # line n is always [line_starts[n-1], line_starts[n])
 
     def pack(self, cuts: list[int], context: str,
              by_line: bool = True) -> list[_Piece]:
@@ -72,9 +74,9 @@ class _Splitter:
             if b - a <= self.max_size:
                 units.append(_Piece(a, b, context))
             elif by_line:
-                lo = bisect_right(self.line_starts, a)
-                hi = bisect_left(self.line_starts, b)
-                units += self.pack([a, *self.line_starts[lo:hi], b], context,
+                lo = bisect_right(self.line_to_offset, a)
+                hi = bisect_left(self.line_to_offset, b)
+                units += self.pack([a, *self.line_to_offset[lo:hi], b], context,
                                    by_line=False)
             else:
                 units += (_Piece(i, min(i + self.max_size, b), context)
@@ -96,6 +98,17 @@ def _first_line(node: _Node) -> int:
 
 class _PythonSplitter(_Splitter):
     def split(self) -> list[_Piece]:
+        """Split the module on its top-level statements.
+
+        Small statements are packed together. A statement too big for
+        one chunk (class, def, if, try...) is split alone: its body the
+        same way, recursively, then its header glued to the first body
+        piece, or left alone if that doesn't fit.
+
+        context is the innermost class/def that had to be split
+        ("Class.method"), "" at top level: a class that fits whole in
+        one chunk keeps its enclosing scope.
+        """
         return self.split_body(ast.parse(self.text).body, 0, len(self.text),
                                "")
 
@@ -111,7 +124,7 @@ class _PythonSplitter(_Splitter):
         cuts = [start]
         for i, node in enumerate(nodes, 1):
             stop = (end if i == len(nodes)
-                    else self.line_starts[node.end_lineno or 0])
+                    else self.line_to_offset[node.end_lineno or 0])
             if stop <= cuts[-1]:  # shares a line with the previous one
                 continue
             if stop - cuts[-1] > self.max_size:
@@ -134,7 +147,7 @@ class _PythonSplitter(_Splitter):
                 if isinstance(n, (ast.stmt, ast.excepthandler))]
         if not kids:  # huge literal, match statement...
             return self.pack([start, end], scope)
-        body_start = max(start, self.line_starts[_first_line(kids[0]) - 1])
+        body_start = max(start, self.line_to_offset[_first_line(kids[0]) - 1])
         body = self.split_body(kids, body_start, end, scope)
         # Glue the header ("class X(Base):") to the first piece if it fits.
         if body and body[0].end - start <= self.max_size:
@@ -144,28 +157,68 @@ class _PythonSplitter(_Splitter):
 
 
 class _TextSplitter(_Splitter):
+    def __init__(self, text: str, max_size: int, markdown: bool) -> None:
+        super().__init__(text, max_size)
+        self.markdown = markdown  # False: "# " is a comment, not a heading
+
     def split(self) -> list[_Piece]:
+        """Fill each chunk up to max_size, then cut at the best line.
+
+        The best line is the strongest one in reach (see rank_lines),
+        the last one if several are as strong. No line in reach: cut
+        at max_size.
+
+        context is the breadcrumb at the chunk start ("Title > Section").
+        """
+        line_starts = self.line_to_offset[:-1]
+        ranks, contexts = self.rank_lines()
         pieces: list[_Piece] = []
+        start = 0
+        while start < len(self.text):
+            end = len(self.text)
+            if end - start > self.max_size:
+                # lines starting in (start, start + max_size]
+                lines = range(bisect_right(line_starts, start),
+                              bisect_right(line_starts, start + self.max_size))
+                if lines:
+                    best = max(lines, key=lambda i: (ranks[i], i))
+                    end = line_starts[best]
+                else:
+                    end = start + self.max_size
+            line = bisect_right(line_starts, start) - 1
+            pieces.append(_Piece(start, end, contexts[line]))
+            start = end
+        return pieces
+
+    def rank_lines(self) -> tuple[list[int], list[str]]:
+        """How good a cut each line start is, and its breadcrumb.
+
+        "#" heading 9, "##" 8, ... then 2 for a paragraph (after a
+        blank line), 1 for any other line. Inside a ``` code block,
+        "# lines" are not headings and blank lines are not paragraphs.
+        """
+        ranks: list[int] = []
+        contexts: list[str] = []
         titles: list[tuple[int, str]] = []  # open headings (level, title)
-        cuts, context = [0], ""  # current section: start, paragraph starts
         in_code = prev_blank = False
-        for start, end in pairwise(self.line_starts):
+        for start, end in pairwise(self.line_to_offset):
             line = self.text[start:end]
-            blank = not line.strip()
             fence = line.lstrip().startswith("```")
             in_code ^= fence
-            heading = None if in_code else _HEADING.match(line)
-            if heading:  # "# comment" inside a code block is not one
-                pieces += self.pack([*cuts, start], context)
+            heading = (_HEADING.match(line)
+                       if self.markdown and not in_code else None)
+            if heading:
                 level = len(heading[1])
                 titles = [t for t in titles if t[0] < level]
                 titles.append((level, heading[2].strip()))
-                context = " > ".join(title for _, title in titles)
-                cuts = [start]
-            elif prev_blank and not blank and (fence or not in_code):
-                cuts.append(start)  # code blocks are never split at blanks
-            prev_blank = blank
-        return pieces + self.pack([*cuts, len(self.text)], context)
+                ranks.append(10 - level)
+            elif prev_blank and line.strip() and (fence or not in_code):
+                ranks.append(2)
+            else:
+                ranks.append(1)
+            contexts.append(" > ".join(title for _, title in titles))
+            prev_blank = not line.strip()
+        return ranks, contexts
 
 
 # :::::::::  :::    ::: :::::::::  :::        ::::::::::: ::::::::
@@ -178,11 +231,14 @@ class _TextSplitter(_Splitter):
 
 
 def chunk_text(file_path: str, text: str, kind: FileKind,
-               max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE) -> list[Chunk]:
+               max_chunk_size: int) -> list[Chunk]:
     """Split a file's content into chunks, in file order, trimmed of
     surrounding whitespace, never empty, at most max_chunk_size long."""
-    splitter = (_PythonSplitter if kind is FileKind.PYTHON
-                else _TextSplitter)(text, max_chunk_size)
+    if kind is FileKind.PYTHON:
+        splitter = _PythonSplitter(text, max_chunk_size)
+    else:
+        splitter = _TextSplitter(text, max_chunk_size,
+                                 markdown=kind is FileKind.MARKDOWN)
     chunks: list[Chunk] = []
     for start, end, context in splitter.split():
         raw = text[start:end]
