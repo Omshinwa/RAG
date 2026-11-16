@@ -3,8 +3,8 @@
 PYTHON: small top-level statements are packed together; a statement too
     big for one chunk (class, def, if, try...) is split on its own, its
     body the same way. Then lines, then every max_size chars.
-MARKDOWN, TEXT: chunks as big as possible, cut at the strongest line in
-    reach: a heading ("#" beats "##"), then a paragraph, then any line.
+MARKDOWN, TEXT: whole heading sections packed together, as many as fit.
+    A section too big is cut at lines, then every max_size chars.
     TEXT (.txt) has no headings: "# " is a CMake comment there.
 
 Spans are [first_character_index, last_character_index) on the raw file:
@@ -157,68 +157,43 @@ class _PythonSplitter(_Splitter):
 
 
 class _TextSplitter(_Splitter):
+    """
+    splitter for .md and .txt
+    """
     def __init__(self, text: str, max_size: int, markdown: bool) -> None:
         super().__init__(text, max_size)
         self.markdown = markdown  # False: "# " is a comment, not a heading
 
     def split(self) -> list[_Piece]:
-        """Fill each chunk up to max_size, then cut at the best line.
+        """Pack whole heading sections together, as many as fit.
 
-        The best line is the strongest one in reach (see rank_lines),
-        the last one if several are as strong. No line in reach: cut
-        at max_size.
+        A section too big is cut at lines (see pack). "# lines" inside
+        a ``` code block are not headings.
 
         context is the breadcrumb at the chunk start ("Title > Section").
         """
-        line_starts = self.line_to_offset[:-1]
-        ranks, contexts = self.rank_lines()
-        pieces: list[_Piece] = []
-        start = 0
-        while start < len(self.text):
-            end = len(self.text)
-            if end - start > self.max_size:
-                # lines starting in (start, start + max_size]
-                lines = range(bisect_right(line_starts, start),
-                              bisect_right(line_starts, start + self.max_size))
-                if lines:
-                    best = max(lines, key=lambda i: (ranks[i], i))
-                    end = line_starts[best]
-                else:
-                    end = start + self.max_size
-            line = bisect_right(line_starts, start) - 1
-            pieces.append(_Piece(start, end, contexts[line]))
-            start = end
-        return pieces
-
-    def rank_lines(self) -> tuple[list[int], list[str]]:
-        """How good a cut each line start is, and its breadcrumb.
-
-        "#" heading 9, "##" 8, ... then 2 for a paragraph (after a
-        blank line), 1 for any other line. Inside a ``` code block,
-        "# lines" are not headings and blank lines are not paragraphs.
-        """
-        ranks: list[int] = []
-        contexts: list[str] = []
+        sections = {0: ""}  # section start -> breadcrumb
         titles: list[tuple[int, str]] = []  # open headings (level, title)
-        in_code = prev_blank = False
+        in_code = False
         for start, end in pairwise(self.line_to_offset):
             line = self.text[start:end]
-            fence = line.lstrip().startswith("```")
-            in_code ^= fence
+            # are we in code? ``` in markdown
+            in_code ^= line.lstrip().startswith("```")
+
             heading = (_HEADING.match(line)
                        if self.markdown and not in_code else None)
             if heading:
                 level = len(heading[1])
                 titles = [t for t in titles if t[0] < level]
                 titles.append((level, heading[2].strip()))
-                ranks.append(10 - level)
-            elif prev_blank and line.strip() and (fence or not in_code):
-                ranks.append(2)
-            else:
-                ranks.append(1)
-            contexts.append(" > ".join(title for _, title in titles))
-            prev_blank = not line.strip()
-        return ranks, contexts
+                sections[start] = " > ".join(title for _, title in titles)
+        pieces: list[_Piece] = []
+        for start, end in pairwise([*sections, len(self.text)]):
+            if pieces and end - pieces[-1].start <= self.max_size:
+                pieces[-1] = pieces[-1]._replace(end=end)
+            else:  # new chunk, cut at lines if the section is too big
+                pieces += self.pack([start, end], sections[start])
+        return pieces
 
 
 # :::::::::  :::    ::: :::::::::  :::        ::::::::::: ::::::::
