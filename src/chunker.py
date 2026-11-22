@@ -25,6 +25,10 @@ from src.indexer import FileKind, SourceFile
 DEFAULT_MAX_CHUNK_SIZE = 2000
 
 # "## Title" -> ("##", "Title"). The corpus has no other heading style.
+# m = _HEADING.match("## Installation\n")
+# m[0]  # "## Installation"  -> le match complet
+# m[1]  # "##"               -> groupe 1 : (#+)
+# m[2]  # "Installation"     -> groupe 2 : (.*)
 _HEADING = re.compile(r"(#+) (.*)")
 _SCOPES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 _Node = ast.stmt | ast.excepthandler
@@ -56,9 +60,9 @@ class _Splitter:
     def __init__(self, text: str, max_size: int) -> None:
         self.text = text
         self.max_size = max_size
-        # precompute the line -> char offset
-        self.line_to_offset = [0, *(m.end() for m in re.finditer("\n", text)),
-                               len(text)]
+        # precompute the line breaks to self.line_2_offset
+        self.newlines = [0, *(m.end() for m in re.finditer("\n", text)),
+                         len(text)]
         # 0 is the first line, len(text) is sentinel
         # line n is always [line_starts[n-1], line_starts[n])
 
@@ -74,9 +78,10 @@ class _Splitter:
             if b - a <= self.max_size:
                 units.append(_Piece(a, b, context))
             elif by_line:
-                lo = bisect_right(self.line_to_offset, a)
-                hi = bisect_left(self.line_to_offset, b)
-                units += self.pack([a, *self.line_to_offset[lo:hi], b], context,
+                lo = bisect_right(self.newlines, a)
+                hi = bisect_left(self.newlines, b)
+                units += self.pack([a, *self.newlines[lo:hi], b],
+                                   context,
                                    by_line=False)
             else:
                 units += (_Piece(i, min(i + self.max_size, b), context)
@@ -124,7 +129,7 @@ class _PythonSplitter(_Splitter):
         cuts = [start]
         for i, node in enumerate(nodes, 1):
             stop = (end if i == len(nodes)
-                    else self.line_to_offset[node.end_lineno or 0])
+                    else self.newlines[node.end_lineno or 0])
             if stop <= cuts[-1]:  # shares a line with the previous one
                 continue
             if stop - cuts[-1] > self.max_size:
@@ -147,7 +152,7 @@ class _PythonSplitter(_Splitter):
                 if isinstance(n, (ast.stmt, ast.excepthandler))]
         if not kids:  # huge literal, match statement...
             return self.pack([start, end], scope)
-        body_start = max(start, self.line_to_offset[_first_line(kids[0]) - 1])
+        body_start = max(start, self.newlines[_first_line(kids[0]) - 1])
         body = self.split_body(kids, body_start, end, scope)
         # Glue the header ("class X(Base):") to the first piece if it fits.
         if body and body[0].end - start <= self.max_size:
@@ -160,6 +165,7 @@ class _TextSplitter(_Splitter):
     """
     splitter for .md and .txt
     """
+
     def __init__(self, text: str, max_size: int, markdown: bool) -> None:
         super().__init__(text, max_size)
         self.markdown = markdown  # False: "# " is a comment, not a heading
@@ -172,21 +178,38 @@ class _TextSplitter(_Splitter):
 
         context is the breadcrumb at the chunk start ("Title > Section").
         """
-        sections = {0: ""}  # section start -> breadcrumb
-        titles: list[tuple[int, str]] = []  # open headings (level, title)
-        in_code = False
-        for start, end in pairwise(self.line_to_offset):
-            line = self.text[start:end]
-            # are we in code? ``` in markdown
-            in_code ^= line.lstrip().startswith("```")
 
-            heading = (_HEADING.match(line)
-                       if self.markdown and not in_code else None)
-            if heading:
-                level = len(heading[1])
-                titles = [t for t in titles if t[0] < level]
-                titles.append((level, heading[2].strip()))
-                sections[start] = " > ".join(title for _, title in titles)
+        def get_sections() -> dict[int, str]:
+            """
+            read the .md text, cut it into sections
+            sections is a dict of char offset -> path description
+            eg:
+            # Installation          → "Installation"
+            ## macOS                → "Installation > macOS"
+            ### Homebrew            → "Installation > macOS > Homebrew"
+            ## Linux                → "Installation > Linux"
+
+
+            For .txt (markdown=False), sections is just {0: ""}.
+            The whole file counts as one section, so pack cuts it by lines.
+            """
+            sections = {0: ""}
+            titles: list[tuple[int, str]] = []  # open headings (level, title)
+            in_code = False
+            for start, end in pairwise(self.newlines):
+                line = self.text[start:end]
+                # are we in code? ``` in markdown
+                in_code ^= line.lstrip().startswith("```")
+                heading = (_HEADING.match(line)
+                           if self.markdown and not in_code else None)
+                if heading:
+                    level = len(heading[1])  # this is the number of '#'
+                    titles = [t for t in titles if t[0] < level]
+                    titles.append((level, heading[2].strip()))
+                    sections[start] = " > ".join(title for _, title in titles)
+            return sections
+
+        sections = get_sections()
         pieces: list[_Piece] = []
         for start, end in pairwise([*sections, len(self.text)]):
             if pieces and end - pieces[-1].start <= self.max_size:
