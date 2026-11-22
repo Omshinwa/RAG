@@ -24,11 +24,7 @@ from src.indexer import FileKind, SourceFile
 
 DEFAULT_MAX_CHUNK_SIZE = 2000
 
-# "## Title" -> ("##", "Title"). The corpus has no other heading style.
-# m = _HEADING.match("## Installation\n")
-# m[0]  # "## Installation"  -> le match complet
-# m[1]  # "##"               -> groupe 1 : (#+)
-# m[2]  # "Installation"     -> groupe 2 : (.*)
+# _HEADING.match("## Title") -> ("## Title", "##", "Title")
 _HEADING = re.compile(r"(#+) (.*)")
 _SCOPES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 _Node = ast.stmt | ast.excepthandler
@@ -181,13 +177,14 @@ def markdown_split(text: str, max_size: int) -> list[_Piece]:
         # context of the current titles
         current_titles: list[tuple[int, str]] = []
         in_code = False
-        for start, end in pairwise(newlines):
+        for start, end in pairwise(newlines):  # go line by line
             line = text[start:end]
-            # are we in code? ``` in markdown
+            # does this line starts/ends a code section? ``` in markdown
             in_code ^= line.lstrip().startswith("```")
+            # does this line starts a section?
             heading = None if in_code else _HEADING.match(line)
             if heading:
-                level = len(heading[1])  # this is the number of '#'
+                level = len(heading[1])
                 current_titles = [t for t in current_titles if t[0] < level]
                 current_titles.append((level, heading[2].strip()))
                 sections[start] = " > ".join(
@@ -201,7 +198,7 @@ def markdown_split(text: str, max_size: int) -> list[_Piece]:
         # can we merge with the previous chunk without exceeding max_size?
         if pieces and end - pieces[-1].start <= max_size:
             pieces[-1] = pieces[-1]._replace(end=end)
-        else:
+        else:  # add chunk(s)
             pieces += _pack([start, end], sections[start], newlines, max_size)
     return pieces
 
