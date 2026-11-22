@@ -36,11 +36,9 @@ _Node = ast.stmt | ast.excepthandler
 
 class Chunk(BaseModel):
     """A span of a corpus file.
-
-    context is the enclosing Python scope ("Class.method") or the
-    Markdown heading breadcrumb ("Title > Section").
+    context is "Class.method" for .py
+    or "Title > Section" heading context for .md
     """
-
     file_path: str
     first_character_index: int
     last_character_index: int
@@ -54,54 +52,47 @@ class _Piece(NamedTuple):
     context: str
 
 
-class _Splitter:
-    """Offset helpers shared by both strategies, for one file."""
+def get_newlines(text: str) -> list[int]:
+    """Given a text string, Returns the char offsets where each line starts
+    + len(text) as a sentinel.
 
-    def __init__(self, text: str, max_size: int) -> None:
-        self.text = text
-        self.max_size = max_size
-        # precompute the line breaks to self.line_2_offset
-        self.newlines = [0, *(m.end() for m in re.finditer("\n", text)),
-                         len(text)]
-        # 0 is the first line, len(text) is sentinel
-        # line n is always [line_starts[n-1], line_starts[n])
+    Line n is newlines[n-1] to newlines[n]
+    """
+    return [0, *(m.end() for m in re.finditer("\n", text)), len(text)]
 
-    def split(self) -> list[_Piece]:
-        """by default for .txt: no structure, pack the whole file by lines."""
-        return self.pack([0, len(self.text)], "")
 
-    def pack(self, cuts: list[int], context: str,
-             by_line: bool = True) -> list[_Piece]:
-        """
-        Returns a list of Pieces
-        only 1 piece if everything fit inside one
-        otherwise might cut to several
-        
-        Greedily join consecutive [cuts[i], cuts[i + 1]) units.
+def _pack(cuts: list[int], context: str, newlines: list[int],
+          max_size: int, by_line: bool = True) -> list[_Piece]:
+    """Greedily join consecutive [cuts[i], cuts[i + 1]) units.
 
-        A unit too big is first packed on its own from its lines, then
-        (by_line False) cut every max_size chars.
-        """
-        units: list[_Piece] = []
-        for a, b in pairwise(cuts):
-            if b - a <= self.max_size:
-                units.append(_Piece(a, b, context))
-            elif by_line:
-                lo = bisect_right(self.newlines, a)
-                hi = bisect_left(self.newlines, b)
-                units += self.pack([a, *self.newlines[lo:hi], b],
-                                   context,
-                                   by_line=False)
-            else:
-                units += (_Piece(i, min(i + self.max_size, b), context)
-                          for i in range(a, b, self.max_size))
-        pieces: list[_Piece] = []
-        for unit in units:
-            if pieces and unit.end - pieces[-1].start <= self.max_size:
-                pieces[-1] = pieces[-1]._replace(end=unit.end)
-            else:
-                pieces.append(unit)
-        return pieces
+    Returns one piece if everything fits, otherwise several.
+    A unit too big is first packed on its own from its lines, then
+    (by_line False) cut every max_size chars.
+    """
+    units: list[_Piece] = []
+    for a, b in pairwise(cuts):
+        if b - a <= max_size:
+            units.append(_Piece(a, b, context))
+        elif by_line:
+            lo = bisect_right(newlines, a)
+            hi = bisect_left(newlines, b)
+            units += _pack([a, *newlines[lo:hi], b], context, newlines,
+                           max_size, by_line=False)
+        else:
+            units += (_Piece(i, min(i + max_size, b), context)
+                      for i in range(a, b, max_size))
+    pieces: list[_Piece] = []
+    for unit in units:
+        if pieces and unit.end - pieces[-1].start <= max_size:
+            pieces[-1] = pieces[-1]._replace(end=unit.end)
+        else:
+            pieces.append(unit)
+    return pieces
+
+
+def default_split(text: str, max_size: int) -> list[_Piece]:
+    """For .txt: no structure, pack the whole file by lines."""
+    return _pack([0, len(text)], "", get_newlines(text), max_size)
 
 
 def _first_line(node: _Node) -> int:
@@ -110,23 +101,21 @@ def _first_line(node: _Node) -> int:
     return decorators[0].lineno if decorators else node.lineno
 
 
-class _PythonSplitter(_Splitter):
-    def split(self) -> list[_Piece]:
-        """Split the module on its top-level statements.
+def python_split(text: str, max_size: int) -> list[_Piece]:
+    """Split the module on its top-level statements.
 
-        Small statements are packed together. A statement too big for
-        one chunk (class, def, if, try...) is split alone: its body the
-        same way, recursively, then its header glued to the first body
-        piece, or left alone if that doesn't fit.
+    Small statements are packed together. A statement too big for
+    one chunk (class, def, if, try...) is split alone: its body the
+    same way, recursively, then its header glued to the first body
+    piece, or left alone if that doesn't fit.
 
-        context is the innermost class/def that had to be split
-        ("Class.method"), "" at top level: a class that fits whole in
-        one chunk keeps its enclosing scope.
-        """
-        return self.split_body(ast.parse(self.text).body, 0, len(self.text),
-                               "")
+    context is the innermost class/def that had to be split
+    ("Class.method"), "" at top level: a class that fits whole in
+    one chunk keeps its enclosing scope.
+    """
+    newlines = get_newlines(text)
 
-    def split_body(self, nodes: Sequence[_Node], start: int, end: int,
+    def split_body(nodes: Sequence[_Node], start: int, end: int,
                    scope: str) -> list[_Piece]:
         """Split sibling statements covering [start, end).
 
@@ -138,20 +127,20 @@ class _PythonSplitter(_Splitter):
         cuts = [start]
         for i, node in enumerate(nodes, 1):
             stop = (end if i == len(nodes)
-                    else self.newlines[node.end_lineno or 0])
+                    else newlines[node.end_lineno or 0])
             if stop <= cuts[-1]:  # shares a line with the previous one
                 continue
-            if stop - cuts[-1] > self.max_size:
-                pieces += self.pack(cuts, scope)
-                pieces += self.split_node(node, cuts[-1], stop, scope)
+            if stop - cuts[-1] > max_size:
+                pieces += _pack(cuts, scope, newlines, max_size)
+                pieces += split_node(node, cuts[-1], stop, scope)
                 cuts = [stop]
             else:
                 cuts.append(stop)
         if cuts[-1] < end:  # file with comments only
             cuts.append(end)
-        return pieces + self.pack(cuts, scope)
+        return pieces + _pack(cuts, scope, newlines, max_size)
 
-    def split_node(self, node: _Node, start: int, end: int,
+    def split_node(node: _Node, start: int, end: int,
                    scope: str) -> list[_Piece]:
         """Split one too big statement: its header, then its body."""
         if isinstance(node, _SCOPES):
@@ -160,65 +149,61 @@ class _PythonSplitter(_Splitter):
         kids = [n for n in ast.iter_child_nodes(node)
                 if isinstance(n, (ast.stmt, ast.excepthandler))]
         if not kids:  # huge literal, match statement...
-            return self.pack([start, end], scope)
-        body_start = max(start, self.newlines[_first_line(kids[0]) - 1])
-        body = self.split_body(kids, body_start, end, scope)
+            return _pack([start, end], scope, newlines, max_size)
+        body_start = max(start, newlines[_first_line(kids[0]) - 1])
+        body = split_body(kids, body_start, end, scope)
         # Glue the header ("class X(Base):") to the first piece if it fits.
-        if body and body[0].end - start <= self.max_size:
+        if body and body[0].end - start <= max_size:
             body[0] = body[0]._replace(start=start)
             return body
-        return self.pack([start, body_start], scope) + body
+        return _pack([start, body_start], scope, newlines, max_size) + body
+
+    return split_body(ast.parse(text).body, 0, len(text), "")
 
 
-class _MarkdownSplitter(_Splitter):
-    def split(self) -> list[_Piece]:
-        """Pack whole heading sections together, as many as fit.
+def markdown_split(text: str, max_size: int) -> list[_Piece]:
+    """Strategy for a .md file
+    Pack whole heading sections together, as many as fit.
 
-        A section too big is cut at lines (see pack). "# lines" inside
-        a ``` code block are not headings.
+    A section too big is cut at lines
+    Takes into account ``` code block (so it ignores # then)
 
-        context is the breadcrumb at the chunk start ("Title > Section").
+    context is the breadcrumb at the chunk start ("Title > Section").
+    """
+
+    def _markdown_sections(text: str, newlines: list[int]) -> dict[int, str]:
         """
+        Filters newlines to only return section separations
+        char offsets of section separation - heading context
+        eg: char 654 - is the beginning of "Installation > macOS"
+        """
+        sections = {0: ""}
+        # context of the current titles
+        current_titles: list[tuple[int, str]] = []
+        in_code = False
+        for start, end in pairwise(newlines):
+            line = text[start:end]
+            # are we in code? ``` in markdown
+            in_code ^= line.lstrip().startswith("```")
+            heading = None if in_code else _HEADING.match(line)
+            if heading:
+                level = len(heading[1])  # this is the number of '#'
+                current_titles = [t for t in current_titles if t[0] < level]
+                current_titles.append((level, heading[2].strip()))
+                sections[start] = " > ".join(
+                    title for _, title in current_titles)
+        return sections
 
-        def get_sections() -> dict[int, str]:
-            """
-            read the .md text, cut it into sections
-            sections is a dict of char offset -> path description
-            eg:
-            # Installation          → "Installation"
-            ## macOS                → "Installation > macOS"
-            ### Homebrew            → "Installation > macOS > Homebrew"
-            ## Linux                → "Installation > Linux"
-            """
-            sections = {0: ""}
-            titles: list[tuple[int, str]] = []  # open headings (level, title)
-            in_code = False
-            for start, end in pairwise(self.newlines):
-                line = self.text[start:end]
-                # are we in code? ``` in markdown
-                in_code ^= line.lstrip().startswith("```")
-                heading = None if in_code else _HEADING.match(line)
-                if heading:
-                    level = len(heading[1])  # this is the number of '#'
-                    titles = [t for t in titles if t[0] < level]
-                    titles.append((level, heading[2].strip()))
-                    sections[start] = " > ".join(title for _, title in titles)
-            return sections
-
-        sections = get_sections()
-        pieces: list[_Piece] = []
-        for start, end in pairwise([*sections, len(self.text)]):
-            # if empty, chunk the first part
-            if len(pieces) == 0:
-                pieces += self.pack([start, end], sections[start])
-            # can we merge with the previous chunk without exceeding
-            # max_size?
-            elif end - pieces[-1].start <= self.max_size:
-                pieces[-1] = pieces[-1]._replace(end=end)
-            # otherwise, just add the next chunk
-            else:
-                pieces += self.pack([start, end], sections[start])
-        return pieces
+    newlines = get_newlines(text)
+    sections = _markdown_sections(text, newlines)
+    pieces: list[_Piece] = []
+    for start, end in pairwise([*sections, len(text)]):
+        # can we merge with the previous chunk without exceeding max_size?
+        if pieces and end - pieces[-1].start <= max_size:
+            pieces[-1] = pieces[-1]._replace(end=end)
+        else:
+            pieces += _pack([start, end], sections[start], newlines, max_size)
+    return pieces
 
 
 # :::::::::  :::    ::: :::::::::  :::        ::::::::::: ::::::::
@@ -234,16 +219,15 @@ def chunk_text(file_path: str, text: str, kind: FileKind,
                max_chunk_size: int) -> list[Chunk]:
     """Split a file's content into chunks, in file order, trimmed of
     surrounding whitespace, never empty, at most max_chunk_size long."""
-    splitter: _Splitter
     if kind is FileKind.PYTHON:
-        splitter = _PythonSplitter(text, max_chunk_size)
+        splitter = python_split
     elif kind is FileKind.MARKDOWN:
-        splitter = _MarkdownSplitter(text, max_chunk_size)
+        splitter = markdown_split
     else:
-        splitter = _Splitter(text, max_chunk_size)
+        splitter = default_split
 
     chunks: list[Chunk] = []
-    for piece in splitter.split():
+    for piece in splitter(text, max_chunk_size):
         raw = text[piece.start:piece.end]
         stripped = raw.strip()
         if stripped:
