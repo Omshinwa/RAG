@@ -57,38 +57,36 @@ def get_newlines(text: str) -> list[int]:
     return [0, *(m.end() for m in re.finditer("\n", text)), len(text)]
 
 
-def _pack(cuts: list[int], context: str, newlines: list[int],
-          max_size: int, by_line: bool = True) -> list[_Piece]:
-    """Greedily join consecutive [cuts[i], cuts[i + 1]) units.
+def _append(pieces: list[_Piece], piece: _Piece, max_size: int) -> None:
+    """Add piece to pieces, merged into the last one if the result fits."""
+    if pieces and piece.end - pieces[-1].start <= max_size:
+        pieces[-1] = pieces[-1]._replace(end=piece.end)
+    else:
+        pieces.append(piece)
 
-    Returns one piece if everything fits, otherwise several.
-    A unit too big is first packed on its own from its lines, then
-    (by_line False) cut every max_size chars.
+
+def _split_span(start: int, end: int, context: str, newlines: list[int],
+                max_size: int) -> list[_Piece]:
+    """Cut [start, end) into pieces of at most max_size.
+
+    One piece if it fits. Otherwise its lines are packed together, as
+    many as fit, and a line too long is cut every max_size chars.
     """
-    units: list[_Piece] = []
-    for a, b in pairwise(cuts):
-        if b - a <= max_size:
-            units.append(_Piece(a, b, context))
-        elif by_line:
-            lo = bisect_right(newlines, a)
-            hi = bisect_left(newlines, b)
-            units += _pack([a, *newlines[lo:hi], b], context, newlines,
-                           max_size, by_line=False)
-        else:
-            units += (_Piece(i, min(i + max_size, b), context)
-                      for i in range(a, b, max_size))
+    if end - start <= max_size:
+        return [_Piece(start, end, context)]
     pieces: list[_Piece] = []
-    for unit in units:
-        if pieces and unit.end - pieces[-1].start <= max_size:
-            pieces[-1] = pieces[-1]._replace(end=unit.end)
-        else:
-            pieces.append(unit)
+    lo = bisect_right(newlines, start)
+    hi = bisect_left(newlines, end)
+    for a, b in pairwise([start, *newlines[lo:hi], end]):  # each line
+        for i in range(a, b, max_size):  # one step if the line fits
+            _append(pieces, _Piece(i, min(i + max_size, b), context),
+                    max_size)
     return pieces
 
 
 def default_split(text: str, max_size: int) -> list[_Piece]:
     """For .txt: no structure, pack the whole file by lines."""
-    return _pack([0, len(text)], "", get_newlines(text), max_size)
+    return _split_span(0, len(text), "", get_newlines(text), max_size)
 
 
 def _first_line(node: _Node) -> int:
@@ -119,22 +117,26 @@ def python_split(text: str, max_size: int) -> list[_Piece]:
         decorators), the last one also those below it. Small ones are
         packed together, a too big one is split on its own.
         """
+        if not nodes:  # file with comments only
+            return _split_span(start, end, scope, newlines, max_size)
         pieces: list[_Piece] = []
-        cuts = [start]
+        # small statements since the last big one, packed together.
+        # Kept apart from pieces so they never merge into a split
+        # statement's last piece (it has the inner scope as context).
+        run: list[_Piece] = []
+        prev = start
         for i, node in enumerate(nodes, 1):
             stop = (end if i == len(nodes)
                     else newlines[node.end_lineno or 0])
-            if stop <= cuts[-1]:  # shares a line with the previous one
+            if stop <= prev:  # shares a line with the previous one
                 continue
-            if stop - cuts[-1] > max_size:
-                pieces += _pack(cuts, scope, newlines, max_size)
-                pieces += split_node(node, cuts[-1], stop, scope)
-                cuts = [stop]
+            if stop - prev > max_size:
+                pieces += run + split_node(node, prev, stop, scope)
+                run = []
             else:
-                cuts.append(stop)
-        if cuts[-1] < end:  # file with comments only
-            cuts.append(end)
-        return pieces + _pack(cuts, scope, newlines, max_size)
+                _append(run, _Piece(prev, stop, scope), max_size)
+            prev = stop
+        return pieces + run
 
     def split_node(node: _Node, start: int, end: int,
                    scope: str) -> list[_Piece]:
@@ -145,14 +147,15 @@ def python_split(text: str, max_size: int) -> list[_Piece]:
         kids = [n for n in ast.iter_child_nodes(node)
                 if isinstance(n, (ast.stmt, ast.excepthandler))]
         if not kids:  # huge literal, match statement...
-            return _pack([start, end], scope, newlines, max_size)
+            return _split_span(start, end, scope, newlines, max_size)
         body_start = max(start, newlines[_first_line(kids[0]) - 1])
         body = split_body(kids, body_start, end, scope)
         # Glue the header ("class X(Base):") to the first piece if it fits.
         if body and body[0].end - start <= max_size:
             body[0] = body[0]._replace(start=start)
             return body
-        return _pack([start, body_start], scope, newlines, max_size) + body
+        return (_split_span(start, body_start, scope, newlines, max_size)
+                + body)
 
     return split_body(ast.parse(text).body, 0, len(text), "")
 
@@ -199,7 +202,8 @@ def markdown_split(text: str, max_size: int) -> list[_Piece]:
         if pieces and end - pieces[-1].start <= max_size:
             pieces[-1] = pieces[-1]._replace(end=end)
         else:  # add chunk(s)
-            pieces += _pack([start, end], sections[start], newlines, max_size)
+            pieces += _split_span(start, end, sections[start], newlines,
+                                  max_size)
     return pieces
 
 
