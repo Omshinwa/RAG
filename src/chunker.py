@@ -66,9 +66,18 @@ class _Splitter:
         # 0 is the first line, len(text) is sentinel
         # line n is always [line_starts[n-1], line_starts[n])
 
+    def split(self) -> list[_Piece]:
+        """by default for .txt: no structure, pack the whole file by lines."""
+        return self.pack([0, len(self.text)], "")
+
     def pack(self, cuts: list[int], context: str,
              by_line: bool = True) -> list[_Piece]:
-        """Greedily join consecutive [cuts[i], cuts[i + 1]) units.
+        """
+        Returns a list of Pieces
+        only 1 piece if everything fit inside one
+        otherwise might cut to several
+        
+        Greedily join consecutive [cuts[i], cuts[i + 1]) units.
 
         A unit too big is first packed on its own from its lines, then
         (by_line False) cut every max_size chars.
@@ -161,15 +170,7 @@ class _PythonSplitter(_Splitter):
         return self.pack([start, body_start], scope) + body
 
 
-class _TextSplitter(_Splitter):
-    """
-    splitter for .md and .txt
-    """
-
-    def __init__(self, text: str, max_size: int, markdown: bool) -> None:
-        super().__init__(text, max_size)
-        self.markdown = markdown  # False: "# " is a comment, not a heading
-
+class _MarkdownSplitter(_Splitter):
     def split(self) -> list[_Piece]:
         """Pack whole heading sections together, as many as fit.
 
@@ -188,10 +189,6 @@ class _TextSplitter(_Splitter):
             ## macOS                → "Installation > macOS"
             ### Homebrew            → "Installation > macOS > Homebrew"
             ## Linux                → "Installation > Linux"
-
-
-            For .txt (markdown=False), sections is just {0: ""}.
-            The whole file counts as one section, so pack cuts it by lines.
             """
             sections = {0: ""}
             titles: list[tuple[int, str]] = []  # open headings (level, title)
@@ -200,8 +197,7 @@ class _TextSplitter(_Splitter):
                 line = self.text[start:end]
                 # are we in code? ``` in markdown
                 in_code ^= line.lstrip().startswith("```")
-                heading = (_HEADING.match(line)
-                           if self.markdown and not in_code else None)
+                heading = None if in_code else _HEADING.match(line)
                 if heading:
                     level = len(heading[1])  # this is the number of '#'
                     titles = [t for t in titles if t[0] < level]
@@ -212,9 +208,15 @@ class _TextSplitter(_Splitter):
         sections = get_sections()
         pieces: list[_Piece] = []
         for start, end in pairwise([*sections, len(self.text)]):
-            if pieces and end - pieces[-1].start <= self.max_size:
+            # if empty, chunk the first part
+            if len(pieces) == 0:
+                pieces += self.pack([start, end], sections[start])
+            # can we merge with the previous chunk without exceeding
+            # max_size?
+            elif end - pieces[-1].start <= self.max_size:
                 pieces[-1] = pieces[-1]._replace(end=end)
-            else:  # new chunk, cut at lines if the section is too big
+            # otherwise, just add the next chunk
+            else:
                 pieces += self.pack([start, end], sections[start])
         return pieces
 
@@ -232,23 +234,27 @@ def chunk_text(file_path: str, text: str, kind: FileKind,
                max_chunk_size: int) -> list[Chunk]:
     """Split a file's content into chunks, in file order, trimmed of
     surrounding whitespace, never empty, at most max_chunk_size long."""
+    splitter: _Splitter
     if kind is FileKind.PYTHON:
         splitter = _PythonSplitter(text, max_chunk_size)
+    elif kind is FileKind.MARKDOWN:
+        splitter = _MarkdownSplitter(text, max_chunk_size)
     else:
-        splitter = _TextSplitter(text, max_chunk_size,
-                                 markdown=kind is FileKind.MARKDOWN)
+        splitter = _Splitter(text, max_chunk_size)
+
     chunks: list[Chunk] = []
-    for start, end, context in splitter.split():
-        raw = text[start:end]
+    for piece in splitter.split():
+        raw = text[piece.start:piece.end]
         stripped = raw.strip()
         if stripped:
-            first = start + len(raw) - len(raw.lstrip())
+            first = piece.start + len(raw) - len(raw.lstrip())
+            # first, is the beginning of the text (after removing whitespace)
             chunks.append(Chunk(
                 file_path=file_path,
                 first_character_index=first,
                 last_character_index=first + len(stripped),
                 text=stripped,
-                context=context,
+                context=piece.context,
             ))
     return chunks
 
