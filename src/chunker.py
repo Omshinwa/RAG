@@ -120,7 +120,7 @@ class Cutter:
                          len(text)]
 
     def _append(self, pieces: list[PreChunk], piece: PreChunk) -> None:
-        """Add piece to pieces, merged into the last one if the result
+        """Add `piece` to `pieces`, merged into the last one if the result
         fits."""
         if pieces and piece.end - pieces[-1].start <= self.max_size:
             pieces[-1] = pieces[-1]._replace(end=piece.end)
@@ -133,8 +133,8 @@ class Cutter:
         If it's under max_size : 1 piece.
         Otherwise multiple pieces.
 
-        its lines are packed together, as
-        many as fit, and a line too long is cut every max_size chars.
+        its lines are packed together, as many as fit,
+        a line too long is cut every max_size chars.
         """
         if end - start <= self.max_size:
             return [PreChunk(start, end, context)]
@@ -162,8 +162,7 @@ class Cutter:
 
         Small statements are packed together. A statement too big for
         one chunk (class, def, if, try...) is split alone: its body the
-        same way, recursively, then its header glued to the first body
-        piece, or left alone if that doesn't fit.
+        same way, recursively, its header goes with the first child.
 
         context is the innermost class/def that had to be split
         ("Class.method"), "" at top level: a class that fits whole in
@@ -191,12 +190,13 @@ class Cutter:
         run: list[PreChunk] = []
         prev = start
         for i, node in enumerate(nodes, 1):
+            assert node.end_lineno is not None  # for the typechecker
             # stop is the offset of the node's last line
-            stop = (end if i == len(nodes)
-                    else self.newlines[node.end_lineno or 0])
+            stop = (end if i == len(nodes) else self.newlines[node.end_lineno])
             if stop <= prev:  # shares a line with the previous one
                 # eg: import os; import sys
                 continue
+            # if its bigger than the size limit, go one depth deeper
             if stop - prev > self.max_size:
                 pieces += run + self._split_node(node, prev, stop, scope)
                 run = []
@@ -207,29 +207,20 @@ class Cutter:
 
     def _split_node(self, node: _Node, start: int, end: int,
                     scope: str) -> list[PreChunk]:
-        """Split one too big statement: its header, then its body."""
+        """Split one too big statement on its child statements;
+        the first one owns the header."""
 
-        def _first_line(node: _Node) -> int:
-            """First line of a statement, decorators included."""
-            decorators = getattr(node, "decorator_list", [])
-            return decorators[0].lineno if decorators else node.lineno
-
+        # is the node a class def or function def? (could be an If, For etc)
         if isinstance(node, _SCOPES):
             scope = f"{scope}.{node.name}" if scope else node.name
         # body, else, except, finally... in source order
         kids = [n for n in ast.iter_child_nodes(node)
                 if isinstance(n, (ast.stmt, ast.excepthandler))]
+        # note: ast.For, ast.If, ast.Assign, ast.FunctionDef
+        # all inherit from ast.stmt
         if not kids:  # huge literal, match statement...
             return self.cut_prechunk(start, end, scope)
-        # we want to include decorators
-        body_start_with_dec = max(
-            start, self.newlines[_first_line(kids[0]) - 1])
-        body = self._split_body(kids, body_start_with_dec, end, scope)
-        # Glue the header ("class X(Base):") to the first piece if it fits.
-        if body and body[0].end - start <= self.max_size:
-            body[0] = PreChunk(start, body[0].end, body[0].context)
-            return body
-        return self.cut_prechunk(start, body_start_with_dec, scope) + body
+        return self._split_body(kids, start, end, scope)
 
     # ---------------------------------------------------------------- .md
 

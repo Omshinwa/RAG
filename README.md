@@ -22,3 +22,26 @@ Open http://localhost:8000/tools/chunk_viewer.html and pick a file in the tree.
 - After re-indexing, refresh the page.
 - Opening the file directly from disk does not work: the browser blocks it from reading `data/`.
 - Syntax highlighting and Markdown preview load from a CDN, so they need an internet connection.
+
+
+# AI
+
+stuff i removed:
+
+for python strat, it used to add the header at the end to body[0] if we could fit it
+i found it too complex and simplified the code
+```py
+        # Glue the header ("class X(Base):") to the first piece if it fits.
+        # we calculate the size of the child nodes first, then
+        # we decide where we add the header, if we can fit it with the
+        # first chunk, we do, otherwise its its own chunk
+        body_start = max(
+            start, self.newlines[_first_line(kids[0]) - 1])
+        body = self._split_body(kids, body_start, end, scope)
+        if body and body[0].end - start <= self.max_size:
+            body[0] = PreChunk(start, body[0].end, body[0].context)
+            return body
+        # else: we leave the header in its own chunk and add it at the
+        # beginning
+        return self.cut_prechunk(start, body_start, scope) + body
+```
