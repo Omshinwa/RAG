@@ -54,3 +54,8 @@ x(k_{1}+1)/(x\ +\ k_{1})
 
 k1: more occurence of a word doesnt linearly increase its relevance
 b: a match in a shorter chunk counts more than the same match in a long one
+
+# removing common words
+
+QUERY_STOPWORDS remove common words, idf isnt enough, because `how` is a common
+word in english, but most of the indexed files are python code where `how` is uncommon

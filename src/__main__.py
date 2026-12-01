@@ -10,7 +10,7 @@ from tqdm import tqdm
 
 from src.chunker import DEFAULT_MAX_CHUNK_SIZE, Chunk, chunk_files
 from src.indexer import select_files
-from src.retriever import BM25, tokenize
+from src.retriever import BM25, QUERY_IGNORE, tokenize
 
 # The moulinette rejects any retrieved source longer than this.
 MAX_CONTEXT_LENGTH = 2000
@@ -103,8 +103,9 @@ class Cli:
             _fail(f"could not read the index: {e}")
 
         bm25 = BM25(tokenize(chunk.text) for chunk in chunks)
-        for rank, (doc_id, score) in enumerate(
-                bm25.search(tokenize(query), k), 1):
+        # "how does it work" is all stopwords: search it as typed then.
+        terms = tokenize(query, QUERY_IGNORE) or tokenize(query)
+        for rank, (doc_id, score) in enumerate(bm25.search(terms, k), 1):
             chunk = chunks[doc_id]
             print(f"{rank:>2}. {score:6.2f}  {chunk.file_path}:"
                   f"{chunk.first_character_index}-"

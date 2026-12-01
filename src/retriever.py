@@ -25,16 +25,35 @@ _WORD = re.compile(r"\w+")
 # "Server"
 _CAMEL = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
+# Question phrasing, dropped from queries only. idf can't do it: the
+# corpus is mostly code, where "how" or "does" are rare (idf ~4, more
+# than "attention"). "vllm" is in most questions ("in vLLM") and says
+# nothing: the whole corpus is vLLM.
+QUERY_IGNORE: frozenset[str] = frozenset("""
+    a an the is are was be do does did what which who when where why how
+    in of for to on at by with from and or as about can should must
+    you i it its s
+""".split())
 
-def tokenize(text: str) -> list[str]:
-    """Lowercase words; identifiers also give their snake/camel parts."""
+
+def tokenize(text: str,
+             stopwords: frozenset[str] = frozenset()) -> list[str]:
+    """Lowercase words; identifiers also give their snake/camel parts.
+
+    A word in stopwords is dropped with its parts: "vLLM" gives neither
+    "vllm" nor "v", "llm".
+    """
     tokens: list[str] = []
     for word in _WORD.findall(text):
+        if word.lower() in stopwords:
+            continue
         tokens.append(word.lower())
         parts = [p.lower() for piece in word.split("_")
                  for p in _CAMEL.findall(piece)]
         if len(parts) > 1:
             tokens += parts
+    # remove tokens of len 1
+    tokens = [t for t in tokens if len(t) > 1]
     return tokens
 
 
@@ -83,4 +102,5 @@ class BM25:
 
 
 if __name__ == "__main__":
-    print(tokenize("PagedAttention"))
+    print(tokenize("vLLM's"))
+    # print(tokenize("What's the default value of trust_remote_code in vLLM's LLM class?"))
