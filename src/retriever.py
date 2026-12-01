@@ -20,6 +20,8 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 
+from src.chunker import Chunk
+
 _WORD = re.compile(r"\w+")
 # splits "PagedAttention" -> "Paged", "Attention"; "HTTPServer" -> "HTTP",
 # "Server"
@@ -55,6 +57,15 @@ def tokenize(text: str,
     # remove tokens of len 1
     tokens = [t for t in tokens if len(t) > 1]
     return tokens
+
+
+def chunk_tokens(chunk: Chunk) -> list[str]:
+    """
+    We add context to each chunk:
+    the file path
+    and context (eg if was cut from a class, we give the class name)
+    """
+    return tokenize(f"{chunk.file_path} {chunk.context} {chunk.text}")
 
 
 class BM25:
@@ -99,6 +110,26 @@ class BM25:
                 scores[doc_id] += (idf * tf * (self.k1 + 1)
                                    / (tf + self.norms[doc_id]))
         return heapq.nlargest(k, scores.items(), key=lambda item: item[1])
+
+
+class ChunkIndex:
+    """BM25 over the chunks, queried in natural language.
+
+    Built once, searched for as many questions as needed.
+    """
+
+    def __init__(self, chunks: list[Chunk]) -> None:
+        """Index chunks under chunk_tokens()."""
+        self.chunks = chunks
+        self.bm25 = BM25(chunk_tokens(chunk) for chunk in chunks)
+
+    def search(self, query: str, k: int) -> list[tuple[Chunk, float]]:
+        """Return the k chunks that best match query, with their score,
+        best first. Fewer than k when few chunks share a word with it."""
+        # "how does it work" is all stopwords: search it as typed then.
+        terms = tokenize(query, QUERY_IGNORE) or tokenize(query)
+        return [(self.chunks[doc_id], score)
+                for doc_id, score in self.bm25.search(terms, k)]
 
 
 if __name__ == "__main__":

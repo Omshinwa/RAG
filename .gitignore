@@ -1,4 +1,4 @@
-.local/
+local/
 .claude/
 .vscode/
 datasets_public/
