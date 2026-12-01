@@ -65,9 +65,8 @@ def _load_json(path: str, model: type[M]) -> M:
     except ValidationError as e:
         first = e.errors()[0]
         where = ".".join(str(part) for part in first["loc"]) or "root"
-        _fail(f"{path} is not a valid {model.__name__} "
-              f"({e.error_count()} errors), first at {where}: "
-              f"{first['msg']}")
+        _fail(f"{path} is not a valid {model.__name__}: "
+              f"{where}: {first['msg']}")
 
 
 def _load_index(processed_dir: str) -> ChunkIndex:

@@ -1,6 +1,32 @@
+# commands
+
+## index
 ```sh
 uv run python -m src index --max_chunk_size 500
 uv run python -m src search "how does paged attention work" --k 5
+```
+
+## batch search
+Search a whole dataset; scope --save_directory by dataset, file names repeat
+```sh
+uv run python -m src search_dataset \
+    --dataset_path data/datasets/UnansweredQuestions/dataset_docs_public.json \
+    --k 10 --save_directory data/output/search_results/UnansweredQuestions
+
+uv run python -m src search_dataset \
+    --dataset_path data/datasets/UnansweredQuestions/dataset_code_public.json \
+    --k 10 --save_directory data/output/search_results/UnansweredQuestions
+```
+
+## evaluate search retrieval
+```sh
+uv run python -m src evaluate \
+    --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
+    --dataset_path data/datasets/AnsweredQuestions/dataset_docs_public.json
+
+uv run python -m src evaluate \
+    --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_code_public.json \
+    --dataset_path data/datasets/AnsweredQuestions/dataset_code_public.json
 ```
 
 ## Chunk viewer
@@ -59,3 +85,31 @@ b: a match in a shorter chunk counts more than the same match in a long one
 
 QUERY_STOPWORDS remove common words, idf isnt enough, because `how` is a common
 word in english, but most of the indexed files are python code where `how` is uncommon
+
+# following the subjects instructions
+
+Expected project layout for evaluation
+
+All input and output paths (--dataset_path, --save_directory, --student_search_results_path)
+must be configurable CLI arguments and must never be hard-coded: the evaluator points
+them at the datasets and at dedicated output directories. If the structure or the command interface is not respected, the reference scripts cannot run and the corresponding
+checks are considered failed by design.
+
+# moulinette
+
+Rename moulinette-ubuntu/-fedora to moulinette first, then run from the repo root.
+The student results come first, the ground-truth AnsweredQuestions dataset second.
+
+```sh
+mv moulinette/moulinette/moulinette-fedora moulinette/moulinette/moulinette
+
+./moulinette/moulinette/moulinette evaluate_student_search_results \
+    data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
+    data/datasets/AnsweredQuestions/dataset_docs_public.json \
+    --k 10 --max_context_length 2000
+
+./moulinette/moulinette/moulinette evaluate_student_search_results \
+    data/output/search_results/UnansweredQuestions/dataset_code_public.json \
+    data/datasets/AnsweredQuestions/dataset_code_public.json \
+    --k 10 --max_context_length 2000
+```

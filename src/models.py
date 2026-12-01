@@ -1,4 +1,4 @@
-"""Data exchanged between the stages, as specified by the subject.
+"""the pydantic models from the subject's Data Models section.
 
 A dataset (RagDataset) goes into search_dataset, which writes
 StudentSearchResults; evaluate compares those against an answered
@@ -26,7 +26,7 @@ class UnansweredQuestion(BaseModel):
 
 
 class AnsweredQuestion(UnansweredQuestion):
-    """A question with its reference answer and the sources holding it."""
+    """Ground truth, reference answer and the sources holding it."""
 
     sources: list[MinimalSource]
     answer: str
