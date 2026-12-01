@@ -8,8 +8,9 @@ import time
 import fire  # type: ignore[import-untyped]
 from tqdm import tqdm
 
-from src.chunker import DEFAULT_MAX_CHUNK_SIZE, chunk_files
+from src.chunker import DEFAULT_MAX_CHUNK_SIZE, Chunk, chunk_files
 from src.indexer import select_files
+from src.retriever import BM25, tokenize
 
 # The moulinette rejects any retrieved source longer than this.
 MAX_CONTEXT_LENGTH = 2000
@@ -77,9 +78,37 @@ class Cli:
               f"in {elapsed:.1f}s -> {out_path}")
         print(f"Ingestion complete! Indices saved under {processed_dir}/")
 
-    def search(self, query, k):
-        # uv run python - m src search "how does paged attention work" - -k 5
-        return "cool"
+    def search(self, query: str, k: int = 10,
+               processed_dir: str = "data/processed") -> None:
+        """Print the k chunks that best match query, best first.
+
+        Args:
+            query: The question, in natural language.
+            k: Number of chunks to return.
+            processed_dir: Where `index` wrote the chunks.
+        """
+        # Fire turns `search 42` into an int, `search` alone into True.
+        if not isinstance(query, str) or not query.strip():
+            _fail(f"query must be a non-empty string, got {query!r}")
+        if type(k) is not int or k < 1:
+            _fail(f"--k must be a positive integer, got {k!r}")
+
+        chunks_path = os.path.join(processed_dir, CHUNKS_FILENAME)
+        try:
+            with open(chunks_path, encoding="utf-8") as f:
+                chunks = [Chunk.model_validate_json(line) for line in f]
+        except FileNotFoundError:
+            _fail(f"{chunks_path} not found, run `index` first")
+        except OSError as e:
+            _fail(f"could not read the index: {e}")
+
+        bm25 = BM25(tokenize(chunk.text) for chunk in chunks)
+        for rank, (doc_id, score) in enumerate(
+                bm25.search(tokenize(query), k), 1):
+            chunk = chunks[doc_id]
+            print(f"{rank:>2}. {score:6.2f}  {chunk.file_path}:"
+                  f"{chunk.first_character_index}-"
+                  f"{chunk.last_character_index}  {chunk.context}")
 
 
 if __name__ == "__main__":

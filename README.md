@@ -45,3 +45,12 @@ i found it too complex and simplified the code
         # beginning
         return self.cut_prechunk(start, body_start, scope) + body
 ```
+
+# BM25
+
+to vizualise the influence of k1 
+https://www.desmos.com/calculator/rih3fgne7h?lang=en
+x(k_{1}+1)/(x\ +\ k_{1})
+
+k1: more occurence of a word doesnt linearly increase its relevance
+b: a match in a shorter chunk counts more than the same match in a long one
