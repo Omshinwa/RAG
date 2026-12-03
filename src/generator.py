@@ -30,6 +30,8 @@ class Generator():
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModelForCausalLM.from_pretrained(
             model_name, dtype=dtype)
+        # .to() is wrapped with functools.wraps, which type checkers
+        # misread as unbound
         self.model.to(self.device)  # type: ignore[arg-type]
         self.model.eval()
 
@@ -41,12 +43,38 @@ class Generator():
         prompt = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True,
             enable_thinking=False)
+        # tokenize=False: return the string itself, not numbers yet.
+        # add_generation_prompt=True: add <|im_start|>assistant at the end, so
+        # the model knows it's its turn to speak.
         inputs = self.tokenizer(prompt, return_tensors="pt").to(self.device)
+        # return_tensors="pt" returns PyTorch tensors instead of Python lists.
+        # .to(self.device) moves them to the GPU (mps on a Mac), because they
+        # must be on the same device as the model.
         with torch.no_grad():
             # using the model's generate, it caches the prompt with KV cache
             # do_sample=False turns on greedy decoding
-            out = self.model.generate(**inputs, max_new_tokens=max_new_tokens,
-                                      do_sample=False)
-        new_tokens = out[0][inputs["input_ids"].shape[1]:]
+            out = self.model.generate(  # pyright: ignore
+                **inputs, max_new_tokens=max_new_tokens, do_sample=False)
+
+        # slice out the prompt tokens
+        new_tokens = out[0, inputs["input_ids"].shape[1]:]
         return self.tokenizer.decode(
             new_tokens, skip_special_tokens=True).strip()
+
+    def answer(self, question: str, chunks) -> str:
+        """
+        1. Join the retrieved chunks' text into one context string, best-ranked first, and stop when you reach a size budget.
+        2. Build the prompt: a system message such as "answer using only this context", plus a user message containing the context and the question.
+        3. Return self.generate(system, user).
+        """
+
+        return question
+
+
+if __name__ == "__main__":
+    llm = Generator()
+    print(llm.generate("", "What the most common first name?"))
+    print(llm.generate("", "What the most common first name?"))
+    print(llm.generate("Be brief.", "What the most common first name?"))
+
+    # print(Generator().generate('Be brief.', 'What is BM25?'))

@@ -15,6 +15,7 @@ from src.indexer import select_files
 from src.models import (MinimalSearchResults, MinimalSource, RagDataset,
                         StudentSearchResults)
 from src.retriever import ChunkIndex
+from src.generator import Generator
 
 # The moulinette rejects any retrieved source longer than this.
 MAX_CONTEXT_LENGTH = 2000
@@ -257,6 +258,23 @@ class Cli:
         print(f"{evaluation.evaluated} questions, k={results.k}")
         print("  ".join(f"Recall@{k}: {recall:.3f}"
                         for k, recall in evaluation.recalls.items()))
+
+    def answer(self, query: str, k: int = 10,
+               processed_dir: str = "data/processed") -> None:
+        if not isinstance(query, str) or not query.strip():
+            _fail(f"query must be a non-empty string, got {query!r}")
+        _check_k(k)
+        _check_path("processed_dir", processed_dir)
+
+        index = _load_index(processed_dir)
+        results = index.search(query, k)
+        if not results:
+            print("no chunk matches this query")
+            return
+        chunks = [chunk for chunk, _ in results]
+        llm = Generator()
+        answer = llm.answer(query, chunks)
+        print(answer)
 
 
 if __name__ == "__main__":

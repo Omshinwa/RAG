@@ -16,5 +16,6 @@ dependencies = [
 ]
 [dependency-groups]
 dev = [
+    "ipykernel>=7.4.0",
     "types-tqdm>=4.70.0.20261106",
 ]
