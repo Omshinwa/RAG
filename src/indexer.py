@@ -25,6 +25,10 @@ EXTENSION_KINDS: dict[str, FileKind] = {
     ".txt": FileKind.TEXT,  # the root CMakeLists.txt answers docs questions
 }
 
+# Specific to this Corpus
+
+CORPUS_PREFIX = "data/raw/vllm-0.10.1/"
+
 # Folders skipped by full path.
 EXCLUDED_DIRS: frozenset[str] = frozenset({
     "data/raw/vllm-0.10.1/tests",

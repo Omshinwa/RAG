@@ -1,8 +1,16 @@
+# flake8: noqa
 # %%
-%load_ext autoreload
-%autoreload 2
+from src.__main__ import Cli
 from src.generator import Generator
 llm = Generator()          # slow, run once
+cli = Cli()
 
 # %%
-print(llm.generate("Be brief.", "What is BM25?"))   # fast, rerun freely
+cli.answer("what is trust_remote_code? bearing")
+
+# %%
+# idk test some jupyter stuff if hotreload works
+from IPython import get_ipython
+"IPython.extensions.autoreload" in get_ipython().extension_manager.loaded
+# %%
+llm.tokenizer("coucou hibou")

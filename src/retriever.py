@@ -70,9 +70,6 @@ def chunk_tokens(chunk: Chunk) -> list[str]:
 
 class BM25:
     """Inverted index: token -> [(doc_id, tf), ...] for the docs holding it.
-
-    A search only visits the docs that share a token with the query,
-    never the whole corpus.
     """
 
     def __init__(self, docs: Iterable[list[str]],
@@ -134,4 +131,5 @@ class ChunkIndex:
 
 if __name__ == "__main__":
     print(tokenize("vLLM's"))
-    # print(tokenize("What's the default value of trust_remote_code in vLLM's LLM class?"))
+    print(tokenize("What's the default value of \
+                   trust_remote_code in vLLM's LLM class?"))

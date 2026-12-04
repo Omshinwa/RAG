@@ -88,6 +88,15 @@ def _load_index(processed_dir: str) -> ChunkIndex:
 class Cli:
     """RAG over the vLLM codebase."""
 
+    def __init__(self) -> None:
+        # Loaded on first use and kept, so a notebook pays for it once.
+        self._llm: Generator | None = None
+
+    def _generator(self) -> Generator:
+        if self._llm is None:
+            self._llm = Generator()
+        return self._llm
+
     def index(
         self,
         max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE,
@@ -138,14 +147,10 @@ class Cli:
               f"in {elapsed:.1f}s -> {out_path}")
         print(f"Ingestion complete! Indices saved under {processed_dir}/")
 
-    def search(self, query: str, k: int = 10,
-               processed_dir: str = "data/processed") -> None:
-        """Print the k chunks that best match query, best first.
-
-        Args:
-            query: The question, in natural language.
-            k: Number of chunks to return.
-            processed_dir: Where `index` wrote the chunks.
+    def _search(self, query: str, k: int = 10,
+                processed_dir: str = "data/processed") -> list[tuple[Chunk, float]]:
+        """
+        search and return the Chunks (with their score)
         """
         # Fire turns `search 42` into an int, `search` alone into True.
         if not isinstance(query, str) or not query.strip():
@@ -155,6 +160,18 @@ class Cli:
 
         index = _load_index(processed_dir)
         results = index.search(query, k)
+        return results
+
+    def search(self, query: str, k: int = 10,
+               processed_dir: str = "data/processed") -> None:
+        """Print the k chunks that best match query, best first.
+
+        Args:
+            query: The question, in natural language.
+            k: Number of chunks to return.
+            processed_dir: Where `index` wrote the chunks.
+        """
+        results = self._search(query, k, processed_dir)
         if not results:
             print("no chunk matches this query")
         for rank, (chunk, score) in enumerate(results, 1):
@@ -261,20 +278,14 @@ class Cli:
 
     def answer(self, query: str, k: int = 10,
                processed_dir: str = "data/processed") -> None:
-        if not isinstance(query, str) or not query.strip():
-            _fail(f"query must be a non-empty string, got {query!r}")
-        _check_k(k)
-        _check_path("processed_dir", processed_dir)
-
-        index = _load_index(processed_dir)
-        results = index.search(query, k)
+        print("it does load new code")
+        return
+        results = self._search(query, k, processed_dir)
         if not results:
             print("no chunk matches this query")
             return
         chunks = [chunk for chunk, _ in results]
-        llm = Generator()
-        answer = llm.answer(query, chunks)
-        print(answer)
+        print(self._generator().answer(query, chunks))
 
 
 if __name__ == "__main__":

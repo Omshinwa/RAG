@@ -1,3 +1,5 @@
+`uv sync --no-dev`
+
 # commands
 
 ## index
@@ -86,6 +88,10 @@ b: a match in a shorter chunk counts more than the same match in a long one
 QUERY_STOPWORDS remove common words, idf isnt enough, because `how` is a common
 word in english, but most of the indexed files are python code where `how` is uncommon
 
+# difficulties
+
+## choosing how to quote each chunk
+
 # following the subjects instructions
 
 Expected project layout for evaluation
@@ -113,3 +119,19 @@ mv moulinette/moulinette/moulinette-fedora moulinette/moulinette/moulinette
     data/datasets/AnsweredQuestions/dataset_code_public.json \
     --k 10 --max_context_length 2000
 ```
+
+# flow
+
+1. index the corpus
+
+Choose files to ignore in the corpus. indexer.py:20-46
+eg: tests/ benchmarks/ tools/
+Folders skipped at any depth:
+__pycache__/ and node_modules/
+every hidden folder (name starts with .), such as .github and .buildkite
+any other extension, such as .json, .yaml, .cu or .png
+
+Using different strategy depending on the extension (for python files we use the `ast` library, for markdown we rely on # used for section marking ) to chunk them while keeping context
+
+-> `processed/chunks.jsonl`
+
