@@ -6,7 +6,7 @@ Downloading and calling Qwen, used to reply to queries
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from src.chunker import Chunk
-from src.indexer import CORPUS_PREFIX
+from src.indexer import CORPUS_PREFIX, SYSTEM
 
 MODEL_NAME = "Qwen/Qwen3-0.6B"
 
@@ -85,8 +85,6 @@ class Generator():
             sources.append(block)
             used += size
         user = "\n\n".join(sources) + f"\n\nQuestion: {question}"
-        print(user)
-        return ""
         return self.generate(SYSTEM, user)
 
     @staticmethod
@@ -103,10 +101,6 @@ class Generator():
             attrs += f' context="{chunk.context}"'
         return f"<source {attrs}>\n{chunk.text}\n</source>"
 
-
-SYSTEM = ("You answer questions about the vLLM codebase. Use only the "
-          "sources given. If they do not contain the answer, say so. "
-          "Answer in a few sentences.")
 
 if __name__ == "__main__":
     llm = Generator()

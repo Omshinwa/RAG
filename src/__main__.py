@@ -278,8 +278,6 @@ class Cli:
 
     def answer(self, query: str, k: int = 10,
                processed_dir: str = "data/processed") -> None:
-        print("it does load new code")
-        return
         results = self._search(query, k, processed_dir)
         if not results:
             print("no chunk matches this query")
