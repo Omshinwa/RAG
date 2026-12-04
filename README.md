@@ -31,6 +31,20 @@ uv run python -m src evaluate \
     --dataset_path data/datasets/AnsweredQuestions/dataset_code_public.json
 ```
 
+## answer + answer_dataset
+```sh
+uv run python -m src answer "how does paged attention work" --k 5
+
+uv run python -m src answer_dataset \
+    --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
+    --save_directory data/output/search_results_and_answer/UnansweredQuestions
+
+uv run python -m src answer_dataset \
+    --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_code_public.json \
+    --save_directory data/output/search_results_and_answer/UnansweredQuestions
+```
+answer_dataset reads each source's text back from the index (or from its file, for a span the index doesn't hold).
+
 ## Chunk viewer
 
 `tools/chunk_viewer.html` shows how the chunker cut each file: the whole file in an editor view, each chunk on its own background color.

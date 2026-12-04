@@ -12,15 +12,19 @@ from tqdm import tqdm
 from src.chunker import DEFAULT_MAX_CHUNK_SIZE, Chunk, chunk_files
 from src import evaluator
 from src.indexer import select_files
-from src.models import (MinimalSearchResults, MinimalSource, RagDataset,
-                        StudentSearchResults)
+from src.models import (MinimalAnswer, MinimalSearchResults, MinimalSource,
+                        RagDataset, StudentSearchResults,
+                        StudentSearchResultsAndAnswer)
 from src.retriever import ChunkIndex
-from src.generator import Generator
+from src.generator import MODEL_NAME, Generator
 
 # The moulinette rejects any retrieved source longer than this.
 MAX_CONTEXT_LENGTH = 2000
 
 CHUNKS_FILENAME = "chunks.jsonl"
+
+# answer_dataset's answer when a question has no readable source
+NO_SOURCE_ANSWER = "No source was found to answer this question."
 
 # evaluate reports recall at these k (and at the results' own k).
 RECALL_KS = (1, 3, 5, 10)
@@ -70,19 +74,45 @@ def _load_json(path: str, model: type[M]) -> M:
               f"{where}: {first['msg']}")
 
 
-def _load_index(processed_dir: str) -> ChunkIndex:
-    """Load the chunks `index` wrote and build the BM25 index over them."""
+def _load_chunks(processed_dir: str) -> list[Chunk]:
+    """Load the chunks `index` wrote."""
     chunks_path = os.path.join(processed_dir, CHUNKS_FILENAME)
     try:
         with open(chunks_path, encoding="utf-8") as f:
-            chunks = [Chunk.model_validate_json(line) for line in f]
+            return [Chunk.model_validate_json(line) for line in f]
     except FileNotFoundError:
         _fail(f"{chunks_path} not found, run `index` first")
     except (OSError, UnicodeDecodeError) as e:
         _fail(f"could not read the index: {e}")
     except ValidationError:
         _fail(f"{chunks_path} is corrupted, run `index` again")
-    return ChunkIndex(chunks)
+
+
+def _load_index(processed_dir: str) -> ChunkIndex:
+    """Load the chunks `index` wrote and build the BM25 index over them."""
+    return ChunkIndex(_load_chunks(processed_dir))
+
+
+def _read_span(source: MinimalSource,
+               files: dict[str, str | None]) -> str | None:
+    """Return the text of source's span, None if it can't be read.
+
+    files caches each file's text (None: unreadable), many questions
+    hit the same files.
+    """
+    path = source.file_path
+    if path not in files:
+        try:
+            # newline="" like the chunker, so the offsets match.
+            with open(path, encoding="utf-8", newline="") as f:
+                files[path] = f.read()
+        except (OSError, UnicodeDecodeError):
+            files[path] = None
+    text = files[path]
+    if text is None:
+        return None
+    span = text[source.first_character_index:source.last_character_index]
+    return span if span.strip() else None
 
 
 class Cli:
@@ -94,7 +124,13 @@ class Cli:
 
     def _generator(self) -> Generator:
         if self._llm is None:
-            self._llm = Generator()
+            # Offline with no cached copy, a broken download, no memory:
+            # transformers and torch raise many types, none should leak
+            # out as a traceback.
+            try:
+                self._llm = Generator()
+            except Exception as e:
+                _fail(f"could not load {MODEL_NAME}: {e}")
         return self._llm
 
     def index(
@@ -148,7 +184,8 @@ class Cli:
         print(f"Ingestion complete! Indices saved under {processed_dir}/")
 
     def _search(self, query: str, k: int = 10,
-                processed_dir: str = "data/processed") -> list[tuple[Chunk, float]]:
+                processed_dir: str = "data/processed"
+                ) -> list[tuple[Chunk, float]]:
         """
         search and return the Chunks (with their score)
         """
@@ -284,6 +321,85 @@ class Cli:
             return
         chunks = [chunk for chunk, _ in results]
         print(self._generator().answer(query, chunks))
+
+    def answer_dataset(
+        self,
+        student_search_results_path: str,
+        save_directory: str = "data/output/search_results_and_answer",
+        processed_dir: str = "data/processed",
+    ) -> None:
+        """Answer every question of search results, save a
+        StudentSearchResultsAndAnswer.
+
+        The output is save_directory/<results file name>: scope
+        save_directory by dataset, like search_dataset.
+
+        Args:
+            student_search_results_path: What search_dataset wrote.
+            save_directory: Where the answers are written.
+            processed_dir: Where `index` wrote the chunks.
+        """
+        _check_path("student_search_results_path",
+                    student_search_results_path)
+        _check_path("save_directory", save_directory)
+        _check_path("processed_dir", processed_dir)
+
+        start = time.perf_counter()
+        results = _load_json(student_search_results_path,
+                             StudentSearchResults)
+        print(f"Loaded {len(results.search_results)} questions")
+        # The results only hold spans: the index gives back their text
+        # and context. A span it lacks (another --max_chunk_size) is read
+        # from its file.
+        by_span = {(c.file_path, c.first_character_index,
+                    c.last_character_index): c
+                   for c in _load_chunks(processed_dir)}
+        files: dict[str, str | None] = {}
+        unreadable = 0
+        llm = self._generator()
+
+        answers: list[MinimalAnswer] = []
+        for result in tqdm(results.search_results, desc="Answering",
+                           unit="question"):
+            chunks: list[Chunk] = []
+            for source in result.retrieved_sources:
+                chunk = by_span.get((source.file_path,
+                                     source.first_character_index,
+                                     source.last_character_index))
+                if chunk is None:
+                    text = _read_span(source, files)
+                    if text is None:
+                        unreadable += 1
+                        continue
+                    chunk = Chunk(**source.model_dump(), text=text)
+                chunks.append(chunk)
+            answer = (llm.answer(result.question, chunks) if chunks
+                      else NO_SOURCE_ANSWER)
+            answers.append(MinimalAnswer(
+                question_id=result.question_id,
+                question=result.question,
+                retrieved_sources=result.retrieved_sources,
+                answer=answer,
+            ))
+        output = StudentSearchResultsAndAnswer(search_results=answers,
+                                               k=results.k)
+
+        out_path = os.path.join(
+            save_directory, os.path.basename(student_search_results_path))
+        try:
+            os.makedirs(save_directory, exist_ok=True)
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(output.model_dump_json(indent=2))
+        except OSError as e:
+            _fail(f"could not write the answers: {e}")
+
+        if unreadable:
+            print(f"warning: {unreadable} sources could not be read, "
+                  f"they were left out of the prompts", file=sys.stderr)
+        elapsed = time.perf_counter() - start
+        print(f"Processed {len(answers)} of {len(results.search_results)} "
+              f"questions in {elapsed:.1f}s")
+        print(f"Saved student_search_results_and_answer to {out_path}")
 
 
 if __name__ == "__main__":
