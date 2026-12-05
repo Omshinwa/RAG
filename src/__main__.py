@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-import fire  # type: ignore[import-untyped]
+import fire
 from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 

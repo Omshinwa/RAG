@@ -16,6 +16,12 @@ dependencies = [
 ]
 [dependency-groups]
 dev = [
+    "flake8>=7.5.0",
     "ipykernel>=7.4.0",
+    "mypy>=2.4.1",
     "types-tqdm>=4.70.0.20261106",
 ]
+
+[tool.mypy]
+# mypy . would also check the virtualenv and the vLLM corpus
+exclude = ["^\\.venv/", "^data/", "^moulinette/", "^local/"]

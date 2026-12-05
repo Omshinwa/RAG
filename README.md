@@ -147,5 +147,13 @@ any other extension, such as .json, .yaml, .cu or .png
 
 Using different strategy depending on the extension (for python files we use the `ast` library, for markdown we rely on # used for section marking ) to chunk them while keeping context
 
+2. retrieval
+
+Tokenizes the query with the same tokenizer as the chunks, and drops question words like "how", "does" and "vllm".
+Looks each token up in the inverted index (token → the chunks containing it, with counts) and adds up the BM25 score for those chunks only. Chunks that share no word with the query are never scored.
+Keeps the top k with `heapq.nlargest`.
+
 -> `processed/chunks.jsonl`
 
+# jsonl
+Why .jsonl? It holds one JSON object per line. index writes each chunk as soon as the chunker produces it (f.write(chunk.model_dump_json() + "\n")), so the full list never has to sit in memory. A single .json file would be one big array, written all at once at the end. Reading also works line by line, and wc -l gives you the number of chunks. The catch is that the whole file isn't one valid JSON document, so json.load won't read it.

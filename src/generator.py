@@ -60,8 +60,10 @@ class Generator():
 
         # slice out the prompt tokens
         new_tokens = out[0, inputs["input_ids"].shape[1]:]
-        return self.tokenizer.decode(
-            new_tokens, skip_special_tokens=True).strip()
+        text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+        # decode returns a list only for a batch of sequences, this is one
+        assert isinstance(text, str)
+        return text.strip()
 
     def answer(self, question: str, chunks: list[Chunk],
                budget: int = 3000) -> str:
