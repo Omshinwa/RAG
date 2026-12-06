@@ -12,10 +12,23 @@ MODEL_NAME = "Qwen/Qwen3-0.6B"
 
 
 class Generator():
+    """Qwen3 chat model that answers a question from retrieved chunks.
+
+    Loading takes a few seconds and the weights stay in memory: build
+    one Generator and reuse it for every question.
+    """
 
     def __init__(self, model_name: str = MODEL_NAME) -> None:
-        """
-        load the model, LLM
+        """Load the tokenizer and the model on the best device available.
+
+        The weights are downloaded from Hugging Face on first use, then
+        read from its local cache.
+
+        Args:
+            model_name: Hugging Face model id.
+
+        Raises:
+            OSError: If the model can't be downloaded or read.
         """
         # Auto-select device with priority: mps > cuda > cpu
         # mps is for Mac, using GPU when available
@@ -67,15 +80,24 @@ class Generator():
 
     def answer(self, question: str, chunks: list[Chunk],
                budget: int = 3000) -> str:
-        """
-        1. Join the retrieved chunks' text into one context string,
-        best-ranked first, and stop when you reach a size budget.
-        2. Build the prompt: a system message such as
-        "answer using only this context",
-        plus a user message containing the context and the question.
-        3. Return self.generate(system, user).
+        """Answer question from the given chunks only.
 
-        i chose a limit to 3000 to not confuse the LLM too much
+        The chunks go into the prompt best-ranked first, each wrapped in
+        a <source> tag, until the next one would pass the token budget;
+        the first one always goes in. The system prompt (indexer.SYSTEM)
+        tells the model to use only the sources and to say so when they
+        don't hold the answer.
+
+        The budget is kept low on purpose: too much context confuses a
+        0.6B model.
+
+        Args:
+            question: The user's question.
+            chunks: The retrieved chunks, best first.
+            budget: Most tokens of sources put in the prompt.
+
+        Returns:
+            The model's answer.
         """
         sources: list[str] = []
         used = 0

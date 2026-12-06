@@ -29,8 +29,8 @@ _CAMEL = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
 # Question phrasing, dropped from queries only. idf can't do it: the
 # corpus is mostly code, where "how" or "does" are rare (idf ~4, more
-# than "attention"). "vllm" is in most questions ("in vLLM") and says
-# nothing: the whole corpus is vLLM.
+# than "attention"). "vllm" needs no entry: it is in every chunk's file
+# path (data/raw/vllm-0.10.1/...), so its idf is 0.
 QUERY_IGNORE: frozenset[str] = frozenset("""
     a an the is are was be do does did what which who when where why how
     in of for to on at by with from and or as about can should must

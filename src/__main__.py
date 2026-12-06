@@ -119,10 +119,15 @@ class Cli:
     """RAG over the vLLM codebase."""
 
     def __init__(self) -> None:
+        """Start without the model: only the answer commands load it."""
         # Loaded on first use and kept, so a notebook pays for it once.
         self._llm: Generator | None = None
 
     def _generator(self) -> Generator:
+        """Return the Qwen generator, loading it on the first call.
+
+        Exits with an error message if the model can't be loaded.
+        """
         if self._llm is None:
             # Offline with no cached copy, a broken download, no memory:
             # transformers and torch raise many types, none should leak
@@ -186,8 +191,18 @@ class Cli:
     def _search(self, query: str, k: int = 10,
                 processed_dir: str = "data/processed"
                 ) -> list[tuple[Chunk, float]]:
-        """
-        search and return the Chunks (with their score)
+        """Check the arguments, load the index and search it.
+
+        Shared by search and answer. Exits on an invalid argument or a
+        missing index.
+
+        Args:
+            query: The question, in natural language.
+            k: Number of chunks to return.
+            processed_dir: Where `index` wrote the chunks.
+
+        Returns:
+            Up to k (chunk, BM25 score) pairs, best first.
         """
         # Fire turns `search 42` into an int, `search` alone into True.
         if not isinstance(query, str) or not query.strip():
@@ -315,6 +330,14 @@ class Cli:
 
     def answer(self, query: str, k: int = 10,
                processed_dir: str = "data/processed") -> None:
+        """Print an answer to query, generated from the k best chunks.
+
+        Args:
+            query: The question, in natural language.
+            k: Number of chunks retrieved; the model gets those that fit
+                its token budget, best first.
+            processed_dir: Where `index` wrote the chunks.
+        """
         results = self._search(query, k, processed_dir)
         if not results:
             print("no chunk matches this query")

@@ -98,6 +98,15 @@ def chunk_files(sources: Iterable[SourceFile],
 
 
 class PreChunk(NamedTuple):
+    """A span of the file being cut, before chunk_text trims it.
+
+    Attributes:
+        start: Offset of the span's first character.
+        end: Offset just past its last character.
+        context: "Class.method" scope (.py) or "Title > Section"
+            heading breadcrumb (.md) the span belongs to, "" if none.
+    """
+
     start: int
     end: int
     context: str
