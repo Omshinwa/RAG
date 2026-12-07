@@ -9,7 +9,7 @@ import fire
 from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 
-from src.chunker import DEFAULT_MAX_CHUNK_SIZE, Chunk, chunk_files
+from src.chunker import DEFAULT_MAX_CHUNK_SIZE, Chunk, chunk_file
 from src import evaluator
 from src.indexer import select_files
 from src.models import (MinimalAnswer, MinimalSearchResults, MinimalSource,
@@ -25,6 +25,8 @@ CHUNKS_FILENAME = "chunks.jsonl"
 
 # answer_dataset's answer when a question has no readable source
 NO_SOURCE_ANSWER = "No source was found to answer this question."
+# and when the model failed on it
+GENERATION_FAILED_ANSWER = "The answer could not be generated."
 
 # evaluate reports recall at these k (and at the results' own k).
 RECALL_KS = (1, 3, 5, 10)
@@ -159,6 +161,8 @@ class Cli:
         if not 1 <= max_chunk_size <= MAX_CONTEXT_LENGTH:
             _fail(f"--max_chunk_size must be between 1 and "
                   f"{MAX_CONTEXT_LENGTH}, got {max_chunk_size}")
+        _check_path("raw_dir", raw_dir)
+        _check_path("processed_dir", processed_dir)
 
         start = time.perf_counter()
         try:
@@ -171,21 +175,33 @@ class Cli:
         out_path = os.path.join(processed_dir, CHUNKS_FILENAME)
         tmp_path = out_path + ".tmp"
         count = 0
+        skipped = 0
         try:
             os.makedirs(processed_dir, exist_ok=True)
             # Write aside then swap, so a crash never leaves half an index.
             with open(tmp_path, "w", encoding="utf-8") as f:
-                progress = tqdm(sources, desc="Chunking", unit="file")
-                for chunk in chunk_files(progress, max_chunk_size):
-                    f.write(chunk.model_dump_json() + "\n")
-                    count += 1
+                for source in tqdm(sources, desc="Chunking", unit="file"):
+                    try:
+                        chunks = chunk_file(source, max_chunk_size)
+                    except (OSError, UnicodeDecodeError) as e:
+                        # not UTF-8, deleted meanwhile, no permission...
+                        tqdm.write(f"warning: skipped {source.path}: {e}",
+                                   file=sys.stderr)
+                        skipped += 1
+                        continue
+                    for chunk in chunks:
+                        f.write(chunk.model_dump_json() + "\n")
+                        count += 1
             os.replace(tmp_path, out_path)
         except OSError as e:
             _fail(f"could not write the index: {e}")
 
         elapsed = time.perf_counter() - start
-        print(f"{count} chunks from {len(sources)} files "
+        print(f"{count} chunks from {len(sources) - skipped} files "
               f"in {elapsed:.1f}s -> {out_path}")
+        if skipped:
+            print(f"warning: {skipped} files could not be read, "
+                  f"they are not indexed", file=sys.stderr)
         print(f"Ingestion complete! Indices saved under {processed_dir}/")
 
     def _search(self, query: str, k: int = 10,
@@ -343,7 +359,14 @@ class Cli:
             print("no chunk matches this query")
             return
         chunks = [chunk for chunk, _ in results]
-        print(self._generator().answer(query, chunks))
+        llm = self._generator()
+        # Out of GPU memory, a tokenizer error...: torch and transformers
+        # raise many types, none should leak out as a traceback.
+        try:
+            answer = llm.answer(query, chunks)
+        except Exception as e:
+            _fail(f"could not generate an answer: {e}")
+        print(answer)
 
     def answer_dataset(
         self,
@@ -351,11 +374,10 @@ class Cli:
         save_directory: str = "data/output/search_results_and_answer",
         processed_dir: str = "data/processed",
     ) -> None:
-        """Answer every question of search results, save a
-        StudentSearchResultsAndAnswer.
+        """Answer every question of search results.
 
-        The output is save_directory/<results file name>: scope
-        save_directory by dataset, like search_dataset.
+        Saves a StudentSearchResultsAndAnswer to save_directory/<results
+        file name>: scope save_directory by dataset, like search_dataset.
 
         Args:
             student_search_results_path: What search_dataset wrote.
@@ -379,6 +401,7 @@ class Cli:
                    for c in _load_chunks(processed_dir)}
         files: dict[str, str | None] = {}
         unreadable = 0
+        failed = 0
         llm = self._generator()
 
         answers: list[MinimalAnswer] = []
@@ -396,8 +419,18 @@ class Cli:
                         continue
                     chunk = Chunk(**source.model_dump(), text=text)
                 chunks.append(chunk)
-            answer = (llm.answer(result.question, chunks) if chunks
-                      else NO_SOURCE_ANSWER)
+            if not chunks:
+                answer = NO_SOURCE_ANSWER
+            else:
+                # One failed question (out of GPU memory...) must not
+                # lose the answers of all the others: see answer().
+                try:
+                    answer = llm.answer(result.question, chunks)
+                except Exception as e:
+                    tqdm.write(f"warning: question {result.question_id}: "
+                               f"{e}", file=sys.stderr)
+                    failed += 1
+                    answer = GENERATION_FAILED_ANSWER
             answers.append(MinimalAnswer(
                 question_id=result.question_id,
                 question=result.question,
@@ -419,6 +452,9 @@ class Cli:
         if unreadable:
             print(f"warning: {unreadable} sources could not be read, "
                   f"they were left out of the prompts", file=sys.stderr)
+        if failed:
+            print(f"warning: {failed} answers could not be generated",
+                  file=sys.stderr)
         elapsed = time.perf_counter() - start
         print(f"Processed {len(answers)} of {len(results.search_results)} "
               f"questions in {elapsed:.1f}s")

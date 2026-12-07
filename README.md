@@ -89,8 +89,8 @@ dataset: the public datasets share file names. `--raw_dir` and
 
 Index the corpus, then ask a question:
 
-```sh
-uv run python -m src index
+```console
+$ uv run python -m src index
 10958 chunks from 985 files in 2.0s -> data/processed/chunks.jsonl
 Ingestion complete! Indices saved under data/processed/
 
@@ -204,7 +204,8 @@ answers some docs questions. These are skipped:
   ranking;
 - hidden folders (`.github`, `.buildkite`...), `__pycache__/`,
   `node_modules/` and empty files;
-- every other extension (`.json`, `.yaml`, `.cu`, `.png`...).
+- every other extension (`.json`, `.yaml`, `.cu`, `.png`...);
+- files that can't be read as UTF-8, with a warning.
 
 ### Markdown: cut on headings
 
@@ -230,6 +231,9 @@ Uses the standard `ast` module and cut between statements:
 3. A statement with no child statement to cut on (a huge literal) is cut at
    line ends, and a line longer than a chunk every `max_chunk_size`
    characters.
+
+A file `ast` can't parse (invalid syntax, a null byte) is cut at line
+ends, like a `.txt`.
 
 Each statement owns the comments, decorators and blank lines above it, so a
 comment stays with the code it describes. A chunk taken from
@@ -355,7 +359,9 @@ than retrieval, and its speed depends on the hardware.
   string, a bare `--k` as `True`, `search 42` as an int. Every argument is
   checked by hand; a bad argument, a missing or malformed file, a missing
   index or a model that cannot load prints one `error:` line and exits with
-  status 1.
+  status 1. In batch commands, one bad item (an unreadable corpus file, a
+  question the model fails on) is skipped with a warning instead of losing
+  the whole run.
 
 ## Challenges faced
 

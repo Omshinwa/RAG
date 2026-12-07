@@ -1,6 +1,7 @@
 """Discriminate which files in the corpus should be chunked and indexed.
-indexes .py .md
-ignore tests/ benchmarks/ tools/ docker/ requirements/
+
+Indexes .py, .md and .txt files; skips tests/, benchmarks/, tools/,
+docker/, requirements/... (EXCLUDED_DIRS).
 """
 
 import os
@@ -70,11 +71,21 @@ class SourceFile:
     kind: FileKind
 
 
+def _relative(path: str) -> str:
+    """Return path relative to the current directory, with / separators.
+
+    "./data/raw/x" and "/abs/project/data/raw/x" both give "data/raw/x".
+    """
+    return Path(os.path.relpath(path)).as_posix()
+
+
 def select_files(raw_dir: str = "data/raw") -> list[SourceFile]:
     """Walk the corpus and return the files to chunk, sorted by path.
 
     Args:
-        raw_dir: Corpus root. EXCLUDED_DIRS only matches with the default.
+        raw_dir: Corpus root. EXCLUDED_DIRS only matches when it holds
+            the project's data/raw/vllm-0.10.1, however it is written
+            (./data/raw, an absolute path...).
 
     Returns:
         The selected files. Paths are relative to the current directory,
@@ -94,7 +105,7 @@ def select_files(raw_dir: str = "data/raw") -> list[SourceFile]:
             d for d in dirnames
             if not d.startswith(".")
             and d not in EXCLUDED_DIR_NAMES
-            and os.path.join(dirpath, d) not in EXCLUDED_DIRS
+            and _relative(os.path.join(dirpath, d)) not in EXCLUDED_DIRS
         ]
 
         for name in filenames:
@@ -109,7 +120,7 @@ def select_files(raw_dir: str = "data/raw") -> list[SourceFile]:
             except OSError:  # broken symlink, permission denied, ...
                 continue
             selected.append(
-                SourceFile(Path(os.path.relpath(path)).as_posix(), kind)
+                SourceFile(_relative(path), kind)
             )
 
     selected.sort(key=lambda f: f.path)

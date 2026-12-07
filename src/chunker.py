@@ -6,12 +6,13 @@ PYTHON: small top-level statements are packed together; a statement too
 MARKDOWN, TEXT: whole heading sections packed together, as many as fit.
     A section too big is cut at lines, then every max_size chars.
     TEXT (.txt) has no headings: "# " is a CMake comment there.
+    A .py file ast can't parse is cut like TEXT.
 """
 
 import ast
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Sequence
 from itertools import pairwise
 from typing import NamedTuple
 from pydantic import BaseModel
@@ -35,9 +36,11 @@ _Node = ast.stmt | ast.excepthandler
 
 class Chunk(BaseModel):
     """A span of a corpus file.
-    context is "Class.method" for .py
-    or "Title > Section" heading context for .md
+
+    context is the "Class.method" scope for .py, the "Title > Section"
+    heading breadcrumb for .md.
     """
+
     file_path: str
     first_character_index: int
     last_character_index: int
@@ -47,8 +50,11 @@ class Chunk(BaseModel):
 
 def chunk_text(file_path: str, text: str, kind: FileKind,
                max_chunk_size: int) -> list[Chunk]:
-    """Split a file's content into chunks, in file order, trimmed of
-    surrounding whitespace, never empty, at most max_chunk_size long."""
+    """Split a file's content into chunks, in file order.
+
+    Chunks are trimmed of surrounding whitespace, never empty, and at
+    most max_chunk_size long.
+    """
     cutter = Cutter(text, max_chunk_size)
     if kind is FileKind.PYTHON:
         split = cutter.python_split
@@ -74,19 +80,18 @@ def chunk_text(file_path: str, text: str, kind: FileKind,
     return chunks
 
 
-def chunk_files(sources: Iterable[SourceFile],
-                max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE
-                ) -> Iterator[Chunk]:
-    """Read and chunk every file. Wrap sources in tqdm for a progress bar.
+def chunk_file(source: SourceFile,
+               max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE) -> list[Chunk]:
+    """Read one file and chunk it.
 
     Raises:
-        OSError: If a file can't be read.
+        OSError: If the file can't be read.
+        UnicodeDecodeError: If the file is not UTF-8.
     """
-    for source in sources:
-        # newline="" keeps \r\n as two characters so offsets match the file.
-        with open(source.path, encoding="utf-8", newline="") as f:
-            text = f.read()
-        yield from chunk_text(source.path, text, source.kind, max_chunk_size)
+    # newline="" keeps \r\n as two characters so offsets match the file.
+    with open(source.path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    return chunk_text(source.path, text, source.kind, max_chunk_size)
 
 # :::::::::  :::::::::  ::::::::::: :::     :::     ::: :::::::::::
 # :+:    :+: :+:    :+:     :+:     :+:     :+:   :+: :+:   :+:
@@ -113,13 +118,10 @@ class PreChunk(NamedTuple):
 
 
 class Cutter:
-    """Cuts one file's text into PreChunks of at most max_size.
-    """
+    """Cuts one file's text into PreChunks of at most max_size."""
 
     def __init__(self, text: str, max_size: int) -> None:
-        """
-        precalculates the newlines
-        """
+        """Keep the text and precalculate where its lines start."""
         self.text = text
         self.max_size = max_size
         # char offset where each line starts, + len(text) as a sentinel.
@@ -129,8 +131,7 @@ class Cutter:
                          len(text)]
 
     def _append(self, pieces: list[PreChunk], piece: PreChunk) -> None:
-        """Add `piece` to `pieces`, merged into the last one if the result
-        fits."""
+        """Add piece to pieces, merged into the last one if it fits."""
         if pieces and piece.end - pieces[-1].start <= self.max_size:
             pieces[-1] = pieces[-1]._replace(end=piece.end)
         else:
@@ -138,12 +139,11 @@ class Cutter:
 
     def cut_prechunk(self, start: int, end: int,
                      context: str) -> list[PreChunk]:
-        """Simple cut at [start, end)
-        If it's under max_size : 1 piece.
-        Otherwise multiple pieces.
+        """Cut [start, end) at line ends, with no other structure.
 
-        its lines are packed together, as many as fit,
-        a line too long is cut every max_size chars.
+        Under max_size, it stays one piece. Otherwise its lines are
+        packed together, as many as fit, and a line too long is cut
+        every max_size chars.
         """
         if end - start <= self.max_size:
             return [PreChunk(start, end, context)]
@@ -176,11 +176,17 @@ class Cutter:
         context is the innermost class/def that had to be split
         ("Class.method"), "" at top level: a class that fits whole in
         one chunk keeps its enclosing scope.
+
+        A file ast can't parse is cut at line ends, like a .txt.
         """
         # ast.parse().body : a list of the module's top-level statements,
         # each an ast.stmt (statement)
-        return self._split_body(ast.parse(self.text).body, 0,
-                                len(self.text), "")
+        try:
+            body = ast.parse(self.text).body
+        except (SyntaxError, ValueError, RecursionError):
+            # invalid syntax, null byte, absurdly deep nesting
+            return self.default_split()
+        return self._split_body(body, 0, len(self.text), "")
 
     def _split_body(self, nodes: Sequence[_Node], start: int, end: int,
                     scope: str) -> list[PreChunk]:
@@ -216,9 +222,10 @@ class Cutter:
 
     def _split_node(self, node: _Node, start: int, end: int,
                     scope: str) -> list[PreChunk]:
-        """Split one too big statement on its child statements;
-        the first one owns the header."""
+        """Split one too big statement on its child statements.
 
+        The first child owns the header (`class X(Base):`).
+        """
         # is the node a class def or function def? (could be an If, For etc)
         if isinstance(node, _SCOPES):
             scope = f"{scope}.{node.name}" if scope else node.name
@@ -234,11 +241,10 @@ class Cutter:
     # ---------------------------------------------------------------- .md
 
     def markdown_split(self) -> list[PreChunk]:
-        """Strategy for a .md file
-        Pack whole heading sections together, as many as fit.
+        """Split a .md file: pack whole heading sections, as many as fit.
 
-        A section too big is cut at lines
-        Takes into account ``` code block (so it ignores # then)
+        A section too big is cut at line ends. A `#` line inside a ```
+        code block is not a heading.
 
         context is the breadcrumb at the chunk start ("Title > Section").
         """
@@ -254,14 +260,11 @@ class Cutter:
         return pieces
 
     def _markdown_sections(self) -> dict[int, str]:
-        """
-        Filters newlines to only return section separations
-        with their heading context
+        """Find where each heading section starts, with its breadcrumb.
 
-        returns:
-            char offsets of section separation : heading context
-
-        eg: char 654 : "Installation > macOS"
+        Returns:
+            Char offset of each section start -> its heading context,
+            e.g. {0: "", 654: "Installation > macOS"}.
         """
         # sections is the filtered newlines
         sections = {0: ""}

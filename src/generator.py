@@ -1,7 +1,4 @@
-"""
-Answer
-Downloading and calling Qwen, used to reply to queries
-"""
+"""Answer generation: download Qwen3-0.6B and answer from chunks."""
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -89,7 +86,7 @@ class Generator():
 
         The chunks go into the prompt best-ranked first, each wrapped in
         a <source> tag, until the next one would pass the token budget;
-        the first one always goes in. The system prompt (indexer.SYSTEM)
+        the first one always goes in. The system prompt (SYSTEM)
         tells the model to use only the sources and to say so when they
         don't hold the answer.
 
@@ -118,9 +115,10 @@ class Generator():
 
     @staticmethod
     def _format_chunk(rank: int, chunk: Chunk) -> str:
-        """
-        takes a chunk, returns something in the shape of:
-        <source id="1" file="docs//lora.md" context="LoRA > Adapters">
+        """Wrap a chunk in a <source> tag for the prompt.
+
+        For example:
+        <source id="1" file="docs/lora.md" context="LoRA > Adapters">
         ...chunk text...
         </source>
         """

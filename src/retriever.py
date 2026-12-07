@@ -42,7 +42,8 @@ def tokenize(text: str,
              ignore_words: frozenset[str] = frozenset()) -> list[str]:
     """Lowercase words; identifiers also give their snake/camel parts.
 
-    A word in query_ignore is dropped
+    A word in ignore_words is dropped, and so is any one-character
+    token.
     """
     tokens: list[str] = []
     for word in _WORD.findall(text):
@@ -59,17 +60,18 @@ def tokenize(text: str,
 
 
 def chunk_token(chunk: Chunk) -> list[str]:
-    """
-    We tokenize and add context to each chunk:
-    the file path
-    and context (eg if was cut from a class, we give the class name)
+    """Tokenize a chunk with its file path and context, not only its text.
+
+    The context is the class or function it was cut from (.py), or its
+    heading breadcrumb (.md).
     """
     return tokenize(f"{chunk.file_path} {chunk.context} {chunk.text}")
 
 
 class BM25:
-    """self.postings: inverted index,
-    token -> [(doc_id, tf), ...] for the docs holding it.
+    """BM25 ranking over tokenized docs, with an inverted index.
+
+    self.postings: token -> [(doc_id, tf), ...] for the docs holding it.
 
     IDF(term)                 = self.idf[term]
     f(term, doc)              = self.postings[term][doc_id]
@@ -140,8 +142,10 @@ class ChunkIndex:
         self.bm25 = BM25(chunk_token(chunk) for chunk in chunks)
 
     def search(self, query: str, k: int) -> list[tuple[Chunk, float]]:
-        """Return the k chunks that best match query, with their score,
-        best first. Fewer than k when few chunks share a word with it."""
+        """Return the k chunks that best match query, with their score.
+
+        Best first. Fewer than k when few chunks share a word with it.
+        """
         # "how does it work" is all stopwords: search it as typed then.
         terms = tokenize(query, QUERY_IGNORE) or tokenize(query)
         return [(self.chunks[doc_id], score)
