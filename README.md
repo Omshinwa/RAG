@@ -89,8 +89,8 @@ dataset: the public datasets share file names. `--raw_dir` and
 
 Index the corpus, then ask a question:
 
-```console
-$ uv run python -m src index --max_chunk_size 2000
+```sh
+uv run python -m src index
 10958 chunks from 985 files in 2.0s -> data/processed/chunks.jsonl
 Ingestion complete! Indices saved under data/processed/
 
@@ -106,8 +106,7 @@ To enable LoRA adapters when serving a model, you can use the `--enable-lora` fl
 ```
 
 Each search result is a rank, a BM25 score, the file and character range
-`[first, last)`, and the chunk's context (its heading breadcrumb, or its
-class and method).
+`[first, last)`, and the chunk's context.
 
 Run the full pipeline on a dataset:
 
@@ -129,47 +128,14 @@ $ uv run python -m src answer_dataset \
     --save_directory data/output/search_results_and_answer/UnansweredQuestions
 ```
 
-The official score comes from the moulinette (Linux builds, so it does not run
-on macOS). Rename `moulinette-ubuntu` or `moulinette-fedora` to `moulinette`,
-then pass the search results first and the reference dataset second:
+### moulinette
 
 ```sh
-./moulinette/moulinette/moulinette evaluate_student_search_results \
+./moulinette/moulinette/moulinette-fedora evaluate_student_search_results \
     data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
     data/datasets/AnsweredQuestions/dataset_docs_public.json \
     --k 10 --max_context_length 2000
 ```
-
-Bad input gives a one-line error, never a traceback:
-
-```console
-$ uv run python -m src search "paged attention" --k 0
-error: --k must be a positive integer, got 0
-$ uv run python -m src search_dataset --dataset_path nope.json
-error: nope.json not found
-```
-
-### Chunk viewer
-
-`tools/chunk_viewer.html` shows how the chunker cut each file: the whole file
-in an editor view, each chunk on its own background color. Build the index,
-then serve the repository root (the page reads `data/`):
-
-```sh
-uv run python -m src index
-python3 -m http.server -b 127.0.0.1 8000
-```
-
-Open http://localhost:8000/tools/chunk_viewer.html and pick a file.
-
-- Hover a chunk to see its context, length and offsets; click to pin it.
-- `j` / `k` next / previous chunk, `Esc` unpin, `/` filter files, `p`
-  Markdown preview.
-- "Check all files" verifies every chunk against its file: the text matches
-  the offsets, no text is left uncovered, no chunks overlap.
-- Opening the file straight from disk does not work: the browser blocks it
-  from reading `data/`. Syntax highlighting and the Markdown preview load from
-  a CDN, so they need an internet connection.
 
 ## System architecture
 
@@ -200,13 +166,10 @@ data/raw/ ───► indexer ───► chunker ───► data/processed/
 | `src/__main__.py` | The Fire CLI: checks arguments, reads and writes files, shows progress bars |
 
 `index` streams chunks to `data/processed/chunks.jsonl`, one JSON object per
-line. Each search command loads that file and builds the BM25 index in memory
-(under 2 seconds), then answers each query in about 5 ms. `answer_dataset`
+line. Each search command loads that file and builds the BM25 index in memory, then answers each query. `answer_dataset`
 only gets character ranges from the search results file: it finds each
 chunk's text and context back in the index, or reads the range from the
 corpus file if the index was rebuilt with another chunk size.
-
-### Answer generation
 
 The best chunks go into the prompt in rank order, each wrapped in a tag that
 names its file and context:
@@ -226,6 +189,10 @@ model runs on Apple's GPU (MPS) or CUDA when available, otherwise on the CPU.
 
 ## Chunking strategy
 
+
+First, we need to understand the codebase vLLM a bit. Then we can filter out files we can ignore.
+> vLLM is an open-source engine for running large language models fast. It doesn't train models. It takes an existing one, such as a Llama or Qwen checkpoint from Hugging Face, and serves it to many users at once on GPUs, using as little memory and time per request as it can.
+
 ### What gets indexed
 
 832 Python files, 152 Markdown files and the root `CMakeLists.txt`, which
@@ -239,10 +206,21 @@ answers some docs questions. These are skipped:
   `node_modules/` and empty files;
 - every other extension (`.json`, `.yaml`, `.cu`, `.png`...).
 
+### Markdown: cut on headings
+
+A Markdown file is read as sections that each start at a heading. Whole
+sections are packed together, as many as fit in one chunk. A section too big
+for one chunk is cut at line ends. Lines starting with `#` inside a fenced
+code block are shell comments, not headings, and are ignored. Each chunk's
+context is the heading breadcrumb (chemin hiérarchique), for example
+`LoRA Adapters > Serving LoRA Adapters`.
+
+`.txt` files have no headings (`#` starts a comment in `CMakeLists.txt`) and
+are only cut at line ends.
+
 ### Python: cut on statements
 
-Blank lines and `#` are not reliable boundaries in code, so Python files are
-parsed with the standard `ast` module and cut between statements:
+Uses the standard `ast` module and cut between statements:
 
 1. The module's top-level statements are packed together in file order, as
    many as fit in one chunk.
@@ -258,26 +236,10 @@ comment stays with the code it describes. A chunk taken from
 inside a split class or function gets its scope as context, for example
 `PagedAttention.forward_decode`.
 
-### Markdown: cut on headings
-
-A Markdown file is read as sections that each start at a heading. Whole
-sections are packed together, as many as fit in one chunk. A section too big
-for one chunk is cut at line ends. Lines starting with `#` inside a fenced
-code block are shell comments, not headings, and are ignored. Each chunk's
-context is the heading breadcrumb where it starts, for example
-`LoRA Adapters > Serving LoRA Adapters`.
-
-`.txt` files have no headings (`#` starts a comment in `CMakeLists.txt`) and
-are only cut at line ends.
 
 ### Common rules
 
-Chunks are at most `--max_chunk_size` characters (default and maximum 2000,
-the moulinette's limit), never empty, and trimmed of surrounding whitespace.
-Their character ranges are exact: files are read with `newline=""`, so a
-Windows `\r\n` counts as the two characters it is on disk. With
-the default size, the corpus gives 10,958 chunks with a median length of
-about 1,390 characters.
+Chunks are at most `--max_chunk_size` characters, never empty, and trimmed of surrounding whitespace. Their character ranges are exact: files are read with `newline=""`, so a Windows `\r\n` counts as the two characters it is on disk. 
 
 ## Retrieval method
 
@@ -300,8 +262,7 @@ idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avg_len))
 The k1 curve can be explored [on Desmos](https://www.desmos.com/calculator/rih3fgne7h?lang=en).
 
 **Tokens.** Words are lowercased. An identifier also gives its snake_case and
-camelCase parts, so a question can match it whether it quotes it or
-paraphrases it:
+camelCase parts:
 
 ```
 PagedAttention    -> pagedattention, paged, attention
@@ -352,22 +313,6 @@ reference source.
   docs recall@5 within one question of the best, and the fewest chunks to
   load.
 
-### Where it fails
-
-The misses fall into a few patterns:
-
-- **Similar files**: the right content, but a sibling file with the same
-  vocabulary ranks higher, such as `deepseek_mtp.py` instead of `deepseek.py`,
-  or another `fused_moe/` implementation.
-- **Right file, wrong range**: the file comes first, but with a chunk of
-  another part of it, for example in `linear.py` or `quark.md`.
-- **Docs answered by code**: "What method does vLLM's LLM class provide for
-  generating embedding vectors?" finds `vllm/entrypoints/llm.py` while the
-  reference is `docs/models/pooling_models.md`.
-
-Word counts alone can hardly tell these apart; semantic embeddings or a
-reranker (see the subject's bonus part) could.
-
 ### Speed
 
 | Step | Time | Limit |
@@ -381,11 +326,9 @@ than retrieval, and its speed depends on the hardware.
 
 ## Design decisions
 
-- **BM25 over TF-IDF.** The subject allows either; BM25 adds saturation and
-  length normalization, which matter when chunks range from a few lines to
-  2000 characters. Lexical search fits the questions, which often quote an
-  identifier verbatim (`trust_remote_code`, `FusedMoE`), and runs on any CPU
-  without a second model.
+- removing common words: QUERY_STOPWORDS remove common words, idf isnt enough, because `how` is a common word in english, but most of the indexed files are python code where `how` is uncommon
+- choosing how to quote each chunk (the model is good with xml tags)
+- **BM25 over TF-IDF.** The subject allows either; BM25 is slightly more complex but handles saturation and length normalization better. 
 - **The index on disk is the chunks, not the BM25 tables.** `chunks.jsonl`
   holds each chunk's range, text and context; the inverted index is rebuilt
   from it on load in under 2 seconds. One readable file is simpler than
@@ -406,9 +349,6 @@ than retrieval, and its speed depends on the hardware.
   checked by hand; a bad argument, a missing or malformed file, a missing
   index or a model that cannot load prints one `error:` line and exits with
   status 1.
-- **The model loads only when needed.** `search`, `search_dataset` and
-  `evaluate` never load its weights; the answer commands load them once per
-  run.
 
 ## Challenges faced
 
@@ -417,6 +357,10 @@ than retrieval, and its speed depends on the hardware.
   "attention". They are dropped from queries only. "vllm" needed nothing:
   every chunk's file path contains it, so its idf is 0.
 - No understanding of words, plural and singular words are treated as different words (for example the question "What method does vLLM's LLM class provide for generating embedding vectors from prompts?" fails because of this). Use dense vectors (embeddings) from a semantic encoder instead of a lexical one?
+- **Near misses.** Most misses rank a sibling file with the same words
+  higher (`deepseek_mtp.py` for `deepseek.py`), pick the wrong chunk of the
+  right file, or answer a docs question with code. Word counts cannot tell
+  these apart; embeddings or a reranker could.
 - **Python boundaries.** Blank lines and comments say little about where
   code can be cut. `ast` gives exact statement boundaries, but edge cases
   remain: two statements on one line (`import os; import sys`), decorators
@@ -435,7 +379,8 @@ than retrieval, and its speed depends on the hardware.
   called with `enable_thinking=False`.
 - **mypy and packages.** Python runs `src` without `__init__.py`, but
   `mypy .` needs it to resolve the `src.` imports.
-- setting the BM25 values correctly
+- setting the BM25 values correctly: using jupyter to faciliate debugging and viz
+- loading the generator model correctly: documentation/github repo reading and AI
 
 ## Resources
 
