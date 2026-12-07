@@ -6,9 +6,14 @@ Downloading and calling Qwen, used to reply to queries
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from src.chunker import Chunk
-from src.indexer import CORPUS_PREFIX, SYSTEM
+
 
 MODEL_NAME = "Qwen/Qwen3-0.6B"
+
+CORPUS_PREFIX = "data/raw/vllm-0.10.1/"
+SYSTEM = ("You answer questions about the vLLM codebase. Use only the "
+          "sources given. If they do not contain the answer, say so. "
+          "Answer in a few sentences.")
 
 
 class Generator():

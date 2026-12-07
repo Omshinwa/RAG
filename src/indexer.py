@@ -27,12 +27,6 @@ EXTENSION_KINDS: dict[str, FileKind] = {
 
 # Specific to this Corpus
 
-CORPUS_PREFIX = "data/raw/vllm-0.10.1/"
-
-SYSTEM = ("You answer questions about the vLLM codebase. Use only the "
-          "sources given. If they do not contain the answer, say so. "
-          "Answer in a few sentences.")
-
 # Folders skipped by full path.
 EXCLUDED_DIRS: frozenset[str] = frozenset({
     "data/raw/vllm-0.10.1/tests",

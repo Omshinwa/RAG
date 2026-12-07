@@ -5,7 +5,7 @@
 ## Description
 
 A Retrieval-Augmented Generation (RAG) system that answers questions about the
-[vLLM](https://github.com/vllm-project/vllm) 0.10.1 codebase.
+[vLLM](https://github.com/vllm-project/vllm) 0.10.1 codebase. It's important to understand we built a RAG for a specific codebase, this would miserably fail with another.
 
 A language model only knows what it was trained on. Instead of retraining it,
 RAG looks up the relevant passages at question time and hands them to the
@@ -326,9 +326,16 @@ than retrieval, and its speed depends on the hardware.
 
 ## Design decisions
 
-- removing common words: QUERY_STOPWORDS remove common words, idf isnt enough, because `how` is a common word in english, but most of the indexed files are python code where `how` is uncommon
-- choosing how to quote each chunk (the model is good with xml tags)
-- **BM25 over TF-IDF.** The subject allows either; BM25 is slightly more complex but handles saturation and length normalization better. 
+- **BM25 over TF-IDF.** The subject allows either; BM25 is slightly more
+  complex but handles term saturation and length normalization better.
+- **A hand-written list of query words to ignore.**  idf alone does not remove "how" or "does": the corpus
+  is mostly code, where those words are rare, so they scored higher than
+  "attention". They are dropped from queries: `QUERY_IGNORE` in
+  `retriever.py`.
+- **Each chunk is quoted in a `<source>` tag.** The tag carries the chunk's
+  rank, file and context, as in
+  `<source id="1" file="docs/lora.md" context="LoRA > Adapters">`; the model
+  handles XML tags well.
 - **The index on disk is the chunks, not the BM25 tables.** `chunks.jsonl`
   holds each chunk's range, text and context; the inverted index is rebuilt
   from it on load in under 2 seconds. One readable file is simpler than
@@ -352,11 +359,18 @@ than retrieval, and its speed depends on the hardware.
 
 ## Challenges faced
 
-- **Question words.** idf alone does not remove "how" or "does": the corpus
-  is mostly code, where those words are rare, so they scored higher than
-  "attention". They are dropped from queries only. "vllm" needed nothing:
-  every chunk's file path contains it, so its idf is 0.
-- No understanding of words, plural and singular words are treated as different words (for example the question "What method does vLLM's LLM class provide for generating embedding vectors from prompts?" fails because of this). Use dense vectors (embeddings) from a semantic encoder instead of a lexical one?
+- **Understanding the codebase.** The corpus is too big to read in full, so
+  the expected answers to the dataset questions served as a guide to which
+  files matter most.
+- **Checking the chunks.** Offsets and boundaries are hard to check by
+  reading JSON, which is why a chunk viewer exists: it shows every cut and
+  checks that the chunks cover each file without gaps or overlaps.
+- **Getting BM25 right.** Its values were hard to check from the CLI; a
+  Jupyter notebook made them easier to debug and plot.
+- **Words, not meanings.** BM25 only matches exact words: a singular and its
+  plural count as different words. The question "What method does vLLM's LLM
+  class provide for generating embedding vectors from prompts?" fails because
+  of this. Dense vectors (embeddings) from a semantic encoder could fix it.
 - **Near misses.** Most misses rank a sibling file with the same words
   higher (`deepseek_mtp.py` for `deepseek.py`), pick the wrong chunk of the
   right file, or answer a docs question with code. Word counts cannot tell
@@ -368,24 +382,12 @@ than retrieval, and its speed depends on the hardware.
   with nothing to cut on.
 - **Markdown code fences.** `# install` inside a fenced shell block looks
   like a heading. The splitter tracks whether it is inside a fence.
-- **Shifted offsets.** By default Python's `open()` turns `\r\n` into `\n`,
-  so every range after a Windows line ending was off. Reading with
-  `newline=""` keeps the file's characters as they are.
-- **Checking the chunks.** Offsets and boundaries are hard to check by
-  reading JSON, which is why the chunk viewer exists: it shows every cut and
-  checks that the chunks cover each file without gaps or overlaps.
-- **Qwen3's thinking mode.** By default the model writes a `<think>` block
-  before answering, which spends the token budget. The chat template is
-  called with `enable_thinking=False`.
-- **mypy and packages.** Python runs `src` without `__init__.py`, but
-  `mypy .` needs it to resolve the `src.` imports.
-- setting the BM25 values correctly: using jupyter to faciliate debugging and viz
-- loading the generator model correctly: documentation/github repo reading and AI
+- **Loading the generator model.** Solved by reading the model's
+  documentation and GitHub repository, with help from AI.
 
 ## Resources
 
-- https://www.youtube.com/watch?v=ziiF1eFM3_4 - 
-3 Vector-based Methods for Similarity Search (TF-IDF, BM25, SBERT)
+- [3 Vector-based Methods for Similarity Search (TF-IDF, BM25, SBERT)](https://www.youtube.com/watch?v=ziiF1eFM3_4), YouTube video.
 - Lewis et al., [Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401), 2020: the paper that named RAG.
 - Robertson and Zaragoza, *The Probabilistic Relevance Framework: BM25 and Beyond*, Foundations and Trends in Information Retrieval, 2009.
 - Manning, Raghavan and Schütze, [Introduction to Information Retrieval](https://nlp.stanford.edu/IR-book/): chapter 6 (tf-idf) and chapter 11 (BM25).
@@ -401,9 +403,9 @@ Claude (Claude Code) was used to:
 - **Explain concepts**, such as BM25 and its parameters, IoU, how Python
   Fire passes arguments, and how `open()` translates newlines.
 - **Draft plans** for how to organize the work and the code.
-- **Build debug tools**, such as the chunk viewer (`tools/chunk_viewer.html`).
+- **Build debug tools**, such as a chunk viewer tool (not included in this repo).
 - **Debug and test** the pipeline: track down errors and try the CLI on edge
   cases.
 - **Document**: write part of the docstrings, draft this README, and run the
   chunk-size comparison in Performance analysis.
-- Helped me write the CLI - coz its rly boring
+- **Help write the CLI**, which is mostly repetitive argument checking.
