@@ -10,3 +10,4 @@ moulinette-ubuntu
 moulinette-fedora
 .gitignore
 scratch.py
+.*
