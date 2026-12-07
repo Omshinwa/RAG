@@ -9,7 +9,7 @@ A Retrieval-Augmented Generation (RAG) system that answers questions about the
 
 A language model only knows what it was trained on. Instead of retraining it,
 RAG looks up the relevant passages at question time and hands them to the
-model. This project does that in four steps:
+model. This project does that in three steps:
 
 1. **Index**: cut every useful file of the vLLM repository into chunks of at
    most 2000 characters, with a strategy for Python code and another for
@@ -18,18 +18,14 @@ model. This project does that in four steps:
    top k as source locations (file path and character range).
 3. **Generate**: give the best chunks to `Qwen/Qwen3-0.6B`, a small local
    model, and have it answer from them only.
-4. **Evaluate**: measure retrieval with recall@k against reference datasets.
 
-Everything runs from a command-line interface on a laptop CPU or GPU. On the
-public datasets, with the default settings:
+On top of that, the project **Evaluate**s retrieval quality with recall@k against
+reference datasets.
 
 | Dataset | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Required Recall@5 |
 |---|---|---|---|---|---|
 | docs (100 questions) | 0.69 | 0.85 | **0.87** | 0.89 | 0.80 |
 | code (99 questions) | 0.62 | 0.81 | **0.90** | 0.93 | 0.50 |
-
-Indexing the corpus takes about 2 seconds, and searching 100 questions about
-2 seconds.
 
 ## Instructions
 
@@ -43,8 +39,7 @@ Indexing the corpus takes about 2 seconds, and searching 100 questions about
 ### Data layout
 
 `data/` is not in the repository. Put the corpus and the datasets there,
-and run every command from the repository root: the file paths in the index
-and in the results are relative to it, and the grader compares them verbatim.
+and run every command from the repository root.
 
 ```
 data/
@@ -421,6 +416,7 @@ than retrieval, and its speed depends on the hardware.
   is mostly code, where those words are rare, so they scored higher than
   "attention". They are dropped from queries only. "vllm" needed nothing:
   every chunk's file path contains it, so its idf is 0.
+- No understanding of words, plural and singular words are treated as different words (for example the question "What method does vLLM's LLM class provide for generating embedding vectors from prompts?" fails because of this). Use dense vectors (embeddings) from a semantic encoder instead of a lexical one?
 - **Python boundaries.** Blank lines and comments say little about where
   code can be cut. `ast` gives exact statement boundaries, but edge cases
   remain: two statements on one line (`import os; import sys`), decorators
@@ -439,9 +435,12 @@ than retrieval, and its speed depends on the hardware.
   called with `enable_thinking=False`.
 - **mypy and packages.** Python runs `src` without `__init__.py`, but
   `mypy .` needs it to resolve the `src.` imports.
+- setting the BM25 values correctly
 
 ## Resources
 
+- https://www.youtube.com/watch?v=ziiF1eFM3_4 - 
+3 Vector-based Methods for Similarity Search (TF-IDF, BM25, SBERT)
 - Lewis et al., [Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401), 2020: the paper that named RAG.
 - Robertson and Zaragoza, *The Probabilistic Relevance Framework: BM25 and Beyond*, Foundations and Trends in Information Retrieval, 2009.
 - Manning, Raghavan and Schütze, [Introduction to Information Retrieval](https://nlp.stanford.edu/IR-book/): chapter 6 (tf-idf) and chapter 11 (BM25).
@@ -462,3 +461,4 @@ Claude (Claude Code) was used to:
   cases.
 - **Document**: write part of the docstrings, draft this README, and run the
   chunk-size comparison in Performance analysis.
+- Helped me write the CLI - coz its rly boring
